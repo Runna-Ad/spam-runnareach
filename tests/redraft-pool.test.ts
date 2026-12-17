@@ -11,7 +11,9 @@
  *      contact is regenerated (to that contact), with one contact dropped.
  *   4. runTick redraft: one fresh draft 14 days after a writing rejection,
  *      never for any other reason, once per prospect, 3 a tick, 10 a day,
- *      inside the AI cap.
+ *      inside the AI cap. A template written because the AI call failed
+ *      (2026-12-17: the retired Sonnet 4.5) is retried a day later and is
+ *      not a try.
  *
  * Runs the real runTick with the loader hook of tests/handsoff-autopilot.test.ts:
  * every import of tick.ts is stubbed except the modules under test.
@@ -21,7 +23,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { register } from "node:module";
 import test from "node:test";
-import { heldAction, laneFor, redraftOf, rejectedForWriting, type RedraftPitch } from "../lib/autopilot/governor.ts";
+import { heldAction, isAiFailureTemplate, laneFor, redraftOf, rejectedForWriting, type RedraftPitch } from "../lib/autopilot/governor.ts";
 import { heldForWriting } from "../lib/learning/presend.ts";
 import type * as ContactsTypes from "../lib/pitches/contacts.ts";
 import type * as GateTypes from "../lib/pitches/gate.ts";
@@ -856,4 +858,92 @@ test("redraftOf (pure): the newest pitch decides the age; empty → none", () =>
   assert.equal(redraftOf([p("a", 14)], NOW, WRITER_FIXABLE), "a");
   assert.equal(redraftOf([p("a", 13.9)], NOW, WRITER_FIXABLE), null);
   assert.equal(redraftOf([p("a", 20, { created_at: "not a date" })], NOW, WRITER_FIXABLE), null);
+});
+
+// ── A template written because the AI call failed (2026-12-17) ────────────────
+
+/** The stored shape of the 37 outage drafts of 2026-12-02..12-15 (pitches.decision / auto_rejected_reason). */
+const OUTAGE_REASON = "still held after one rewrite: AI review did not run; written by a template (templates never go automatically)";
+const OUTAGE_DECISION: Row = {
+  path: "template",
+  fallback_reason: 'unknown: 404 {"type":"error","error":{"type":"not_found_error","message":"model: claude-sonnet-4-5-20250929 was not found. It was retired on 2026-11-30.',
+};
+
+test("isAiFailureTemplate: a template with a stored AI failure, nothing else", () => {
+  const p = (status: string, decision: Record<string, unknown> | null) => ({ status, decision });
+  assert.equal(isAiFailureTemplate(p("auto_rejected", OUTAGE_DECISION)), true);
+  assert.equal(isAiFailureTemplate(p("auto_rejected", { path: "template", fallback_reason: "timeout: Request timed out." })), true);
+  // A template written on purpose records no AI failure: still never re-drafted.
+  assert.equal(isAiFailureTemplate(p("auto_rejected", { path: "template" })), false);
+  assert.equal(isAiFailureTemplate(p("auto_rejected", { path: "template", fallback_reason: "  " })), false);
+  assert.equal(isAiFailureTemplate(p("auto_rejected", { path: "claude", fallback_reason: "x" })), false);
+  assert.equal(isAiFailureTemplate(p("auto_rejected", null)), false);
+  assert.equal(isAiFailureTemplate(p("sent", OUTAGE_DECISION)), false);
+  assert.equal(isAiFailureTemplate(p("draft", OUTAGE_DECISION)), false);
+});
+
+test("redraftOf (pure): an AI-failure template is not a try and waits one day", () => {
+  const writer = (id: string, age: number, over: Partial<RedraftPitch> = {}): RedraftPitch => ({
+    id, status: "auto_rejected", created_at: daysAgo(age), auto_rejected_reason: "AI review flagged issues", decision: { path: "claude" }, ...over,
+  });
+  const outage = (id: string, age: number, over: Partial<RedraftPitch> = {}): RedraftPitch => ({
+    id, status: "auto_rejected", created_at: daysAgo(age), auto_rejected_reason: OUTAGE_REASON, decision: OUTAGE_DECISION, ...over,
+  });
+  // The 28: one draft, an outage template.
+  assert.equal(redraftOf([outage("o", 1.5)], NOW, WRITER_FIXABLE), "o");
+  assert.equal(redraftOf([outage("o", 0.5)], NOW, WRITER_FIXABLE), null);
+  // The 9: a real writing rejection, then a re-draft the outage turned into a template.
+  const nine = [writer("w", 25), outage("o", 6, { decision: { ...OUTAGE_DECISION, redraft_of: "w" } })];
+  assert.equal(redraftOf(nine, NOW, WRITER_FIXABLE), "o");
+  // The real try still waits its 14 days, and still counts toward two.
+  assert.equal(redraftOf([writer("w", 10), outage("o", 6)], NOW, WRITER_FIXABLE), null);
+  assert.equal(redraftOf([writer("w1", 40), writer("w2", 20), outage("o", 6)], NOW, WRITER_FIXABLE), null);
+  // A real re-draft already happened: none, outage templates or not.
+  assert.equal(redraftOf([writer("w2", 20, { decision: { path: "claude", redraft_of: "o" } }), outage("o", 30)], NOW, WRITER_FIXABLE), null);
+  // Any other pitch still means no; so does a template written on purpose.
+  assert.equal(redraftOf([outage("o", 6), { ...writer("s", 30), status: "sent", auto_rejected_reason: null }], NOW, WRITER_FIXABLE), null);
+  assert.equal(redraftOf([outage("o", 6, { decision: { path: "template" } })], NOW, WRITER_FIXABLE), null);
+  // The AI stayed down: two outage templates → one more try; three → stop (a person's call).
+  assert.equal(redraftOf([outage("o1", 3), outage("o2", 2)], NOW, WRITER_FIXABLE), "o2");
+  assert.equal(redraftOf([outage("o1", 4), outage("o2", 3), outage("o3", 2)], NOW, WRITER_FIXABLE), null);
+  // An unreadable date anywhere: none (no guessing which pitch is newest).
+  assert.equal(redraftOf([outage("o", 6), outage("x", 3, { created_at: "not a date" })], NOW, WRITER_FIXABLE), null);
+});
+
+test("redraft: an outage template a day old is re-drafted at once, marked redraft_of; younger → none", async () => {
+  const db = poolDb([rejected("o", "p1", 3, OUTAGE_REASON, OUTAGE_DECISION)]);
+  wire(db);
+  const r = (await tick.runTick(actorFor(db), NOW)) as Report;
+  assert.deepEqual(stepErrors(r), []);
+  assert.deepEqual(r.redrafted, { drafted: 1, failed: 0, waiting: null });
+  assert.deepEqual(generated().map((c) => [c.args[1], c.args[2]]), [["p1", { redraftOf: "o" }]]);
+
+  const young = poolDb([rejected("o", "p1", 0.5, OUTAGE_REASON, OUTAGE_DECISION)]);
+  wire(young);
+  assert.equal(((await tick.runTick(actorFor(young), NOW)) as Report).redrafted?.drafted, 0);
+  assert.equal(generated().length, 0);
+
+  // Same reason text, but a template written on purpose (no AI failure stored): never.
+  const onPurpose = poolDb([rejected("o", "p1", 20, OUTAGE_REASON, { path: "template" })]);
+  wire(onPurpose);
+  assert.equal(((await tick.runTick(actorFor(onPurpose), NOW)) as Report).redrafted?.drafted, 0);
+  assert.equal(generated().length, 0);
+});
+
+test("redraft: a re-draft the outage ate is given back once; its rejection 20 days later ends it", async () => {
+  const db = poolDb([
+    rejected("w", "p1", 25, WRITER_REASON),
+    rejected("o", "p1", 6, OUTAGE_REASON, { ...OUTAGE_DECISION, redraft_of: "w" }),
+  ]);
+  wire(db);
+  const r = (await tick.runTick(actorFor(db), NOW)) as Report;
+  assert.deepEqual(stepErrors(r), []);
+  assert.equal(r.redrafted?.drafted, 1);
+  assert.deepEqual(generated().map((c) => [c.args[1], c.args[2]]), [["p1", { redraftOf: "o" }]]);
+  // The new re-draft is rejected for its writing: two real tries → never again.
+  const fresh = db.tables.pitches!.find((p) => (p.decision as Row | null)?.redraft_of === "o")!;
+  Object.assign(fresh, { status: "auto_rejected", auto_rejected_reason: WRITER_REASON, created_at: daysAgo(20) });
+  calls.length = 0;
+  await tick.runTick(actorFor(db), NOW);
+  assert.equal(generated().length, 0);
 });
