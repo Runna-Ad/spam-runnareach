@@ -21,7 +21,7 @@ import {
   toDncEntries,
   type CandidateRow,
 } from "@/lib/pitches/exemplar-queries";
-import type { HealthProblem, HealthSnapshot } from "./health";
+import { AI_404_WINDOW_HOURS, AI_DOWN_LOOKBACK_DAYS, RESEARCH_AUDIT, type HealthProblem, type HealthSnapshot } from "./health";
 import type { ExemplarPool, WeeklyRaw } from "./weekly";
 
 // Most of these tables (0040+) aren't in the generated types; queries go through any.
@@ -376,11 +376,13 @@ export async function gatherHealthSnapshot(tenantId: string, now: Date): Promise
     tickErrors: extra.tickErrors,
     learning: extra.learning,
     heartbeats: extra.heartbeats,
+    aiWriter: extra.aiWriter,
   };
 }
 
 /**
- * The reads behind inbox_paused, tick_errors, learning_stalled and job_silent.
+ * The reads behind inbox_paused, tick_errors, learning_stalled, job_silent and
+ * ai_writer_down.
  * Unlike the core reads above, a failure here makes only that input null (its
  * rule stays silent, and the failure is logged): a missing table or a bad read
  * must not take google_disconnected and emails_stuck down with it.
@@ -395,9 +397,10 @@ async function alarmReads(
   tickErrors: HealthSnapshot["tickErrors"];
   learning: HealthSnapshot["learning"];
   heartbeats: HealthSnapshot["heartbeats"];
+  aiWriter: HealthSnapshot["aiWriter"];
 }> {
   const iso = (days: number) => new Date(now.getTime() - days * DAY).toISOString();
-  const [trips, resumes, ticks, due, arms, beats] = await Promise.all([
+  const [trips, resumes, ticks, due, arms, beats, drafts, research] = await Promise.all([
     pausedIds.length
       ? db.from("learning_insights").select("created_at, evidence").eq("tenant_id", tenantId)
           .eq("learner", "governor").eq("kind", "breaker").gte("created_at", iso(60)).order("created_at", { ascending: false }).limit(200)
@@ -412,6 +415,11 @@ async function alarmReads(
       .is("parent_pitch_id", null).gte("sent_at", iso(30)).lte("sent_at", iso(15)).limit(1000),
     db.from("learning_arms").select("trials, updated_at").eq("tenant_id", tenantId).like("learner", "writer.%"),
     db.from("cron_heartbeats").select("job, last_ok_at, last_error_at, last_error, created_at"),
+    db.from("pitches").select("created_at, path:decision->>path, reason:decision->>fallback_reason, critic_model:decision->critic->>model").eq("tenant_id", tenantId)
+      .is("parent_pitch_id", null).gte("created_at", iso(AI_DOWN_LOOKBACK_DAYS)).order("created_at", { ascending: false }).limit(1000),
+    db.from("audit_log").select(`created_at, reason:metadata->>${RESEARCH_AUDIT.reasonKey}`).eq("tenant_id", tenantId)
+      .eq("action", RESEARCH_AUDIT.action).eq("metadata->>kind", RESEARCH_AUDIT.kind)
+      .gte("created_at", iso(AI_404_WINDOW_HOURS / 24)).order("created_at", { ascending: false }).limit(1000),
   ]);
   const ok = (name: string, r: Result) => {
     if (r.error) console.warn(`[reports] health ${name} read failed:`, r.error.message);
@@ -465,7 +473,25 @@ async function alarmReads(
       )
     : null;
 
-  return { pausedSince, tickErrors, learning, heartbeats };
+  const aiWriter =
+    ok("first drafts", drafts) && ok("research runs", research)
+      ? {
+          drafts: ((drafts.data ?? []) as Array<{ created_at: string; path: string | null; reason: string | null; critic_model: string | null }>).map(
+            (r) => ({
+              at: r.created_at,
+              path: r.path,
+              fallbackReason: r.reason,
+              // decision.critic is written only when the AI review ran (lib/pitches/review.ts composeWithReview).
+              criticRan: typeof r.critic_model === "string" && r.critic_model !== "",
+            }),
+          ),
+          researchFailures: ((research.data ?? []) as Array<{ created_at: string; reason: string | null }>)
+            .filter((r): r is { created_at: string; reason: string } => typeof r.reason === "string" && r.reason !== "")
+            .map((r) => ({ at: r.created_at, reason: r.reason })),
+        }
+      : null;
+
+  return { pausedSince, tickErrors, learning, heartbeats, aiWriter };
 }
 
 /** The ids among `pitchIds` with a "bounce" event; null on a failed read. */
