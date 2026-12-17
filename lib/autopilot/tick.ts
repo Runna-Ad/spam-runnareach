@@ -23,7 +23,9 @@ import "server-only";
  *                 out), at most 2 a tick, inside the AI cap
  *                 (lib/research/web-dive/ready.ts); before the re-drafts
  *   5b. redraft   a prospect whose only draft was thrown away for its writing
- *                 gets one fresh draft 14 days later (governor.redraftOf),
+ *                 gets one fresh draft 14 days later (governor.redraftOf);
+ *                 a template written because the AI call failed is retried
+ *                 a day later and is not a try (governor.isAiFailureTemplate);
  *                 at most 3 a tick and 10 a day, inside the AI cap; after
  *                 scheduling, so an AUTO approval never waits on a draft
  *   6. stage      promote / demote the autonomy stage on measured results;
@@ -100,6 +102,8 @@ import {
   laneFor,
   nextStage,
   isQualityBreaker,
+  AI_FAILURE_REDRAFT_AFTER_DAYS,
+  isAiFailureTemplate,
   REDRAFT_AFTER_DAYS,
   REDRAFT_OF,
   redraftOf,
@@ -792,8 +796,14 @@ async function alternativeContact(db: Db, tenantId: string, prospectId: string, 
 
 // ── 5b. Re-draft pool ─────────────────────────────────────────────────────────
 
-/** Auto_rejected pitches read per tick to find re-draft candidates (two short columns each). */
+/** Auto_rejected pitches read per tick to find re-draft candidates (a few short columns each). */
 const REDRAFT_SCAN = 500;
+/**
+ * A candidate's own pitches read at most. A prospect has a root, up to two
+ * follow-ups, one rewrite and at most MAX_AI_FAILURE_TEMPLATES outage
+ * templates; one that reaches this many is skipped, never judged on part.
+ */
+const REDRAFT_PITCH_READ = 20;
 /** Rejections older than this are not re-drafted (and bound the scan and its exclusions). */
 const REDRAFT_HORIZON_DAYS = 60;
 /** audit_log action of a re-draft that could not be generated: that prospect's one try (entity: the old pitch). */
@@ -802,7 +812,9 @@ export const REDRAFT_FAILED_ACTION = "autopilot.redraft_failed";
 /**
  * A researched prospect is not thrown away for good because one draft failed
  * for its writing: 14 days later it gets one fresh draft (governor.redraftOf),
- * labelled next tick like any draft. At most REDRAFTS_PER_TICK a tick and
+ * labelled next tick like any draft. A draft that is a template only because
+ * the AI call failed is retried a day later and does not use up the
+ * prospect's one re-draft (governor.isAiFailureTemplate). At most REDRAFTS_PER_TICK a tick and
  * REDRAFTS_PER_DAY a UTC day, and only while the AI budget has at least the
  * rewrite minimum left. The prospect must still be "pitched" (nothing sent,
  * nothing parked), out of cooldown, and its recipient off the do-not-contact
@@ -855,21 +867,26 @@ async function redraftPool(actor: Actor, db: Db, now: Date, deadline: number): P
 
   const { data: rejected, error: rejErr } = await db
     .from("pitches")
-    .select("id, prospect_id, auto_rejected_reason")
+    .select("id, prospect_id, status, created_at, auto_rejected_reason, decision")
     .eq("tenant_id", tenantId)
     .eq("status", "auto_rejected")
     .is("parent_pitch_id", null)
     .gte("created_at", horizon)
-    .lte("created_at", new Date(now.getTime() - REDRAFT_AFTER_DAYS * DAY).toISOString())
+    .lte("created_at", new Date(now.getTime() - AI_FAILURE_REDRAFT_AFTER_DAYS * DAY).toISOString())
     .order("created_at", { ascending: false })
     .limit(REDRAFT_SCAN);
   if (rejErr) throw new Error(`auto_rejected pitches not read: ${rejErr.message || "no detail"}`);
-  // Only a writing rejection not yet tried is worth reading the rest of the prospect for (redraftOf decides).
+  // Only a rejection that could be re-drafted now is worth reading the rest of the
+  // prospect for (redraftOf decides): a writing one 14 days old, or a template
+  // written because the AI call failed, a day old (the query's bound).
+  const writingCutoff = now.getTime() - REDRAFT_AFTER_DAYS * DAY;
   const prospectIds = [
     ...new Set(
-      ((rejected ?? []) as Array<{ id: string; prospect_id: string; auto_rejected_reason: string | null }>)
+      ((rejected ?? []) as Array<RedraftPitch & { prospect_id: string }>)
         .filter((r) => !redrafted.has(r.id) && !failedProspects.has(r.prospect_id))
-        .filter((r) => rejectedForWriting(r.auto_rejected_reason, WRITER_FIXABLE))
+        .filter((r) =>
+          isAiFailureTemplate(r) ||
+          (rejectedForWriting(r.auto_rejected_reason, WRITER_FIXABLE) && Date.parse(r.created_at) <= writingCutoff))
         .map((r) => r.prospect_id),
     ),
   ];
@@ -887,8 +904,10 @@ async function redraftPool(actor: Actor, db: Db, now: Date, deadline: number): P
       .select("id, status, created_at, auto_rejected_reason, decision")
       .eq("tenant_id", tenantId)
       .eq("prospect_id", prospectId)
-      .limit(10);
-    if (pErr || !Array.isArray(pitches)) continue;
+      .order("created_at", { ascending: false })
+      .limit(REDRAFT_PITCH_READ);
+    // A prospect with more rows than we read is never judged on part of them.
+    if (pErr || !Array.isArray(pitches) || pitches.length >= REDRAFT_PITCH_READ) continue;
     const replaces = redraftOf(pitches as RedraftPitch[], now, WRITER_FIXABLE);
     if (!replaces) continue;
 

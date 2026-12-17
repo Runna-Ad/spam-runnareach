@@ -168,6 +168,10 @@ export function heldAction(
 
 /** A prospect whose drafts were all thrown away for their writing waits this long for a fresh one. */
 export const REDRAFT_AFTER_DAYS = 14;
+/** A draft that is a template only because the AI call failed waits this long (isAiFailureTemplate). */
+export const AI_FAILURE_REDRAFT_AFTER_DAYS = 1;
+/** A prospect with this many such templates is not retried again: the AI has stayed down (a person's call). */
+export const MAX_AI_FAILURE_TEMPLATES = 3;
 /** Fresh drafts per tick and per UTC day (each is a full write + review). */
 export const REDRAFTS_PER_TICK = 3;
 export const REDRAFTS_PER_DAY = 10;
@@ -198,6 +202,21 @@ export type RedraftPitch = {
 };
 
 /**
+ * Was this auto_rejected draft a template only because the AI call failed?
+ * The writer records why it fell back (decision.fallback_reason: a 404 for a
+ * retired model, a timeout, an unreadable answer); a template written on
+ * purpose has none. Such a draft says nothing about the prospect or the
+ * writing, so the re-draft pool does not count it as a try.
+ * 2026-12-02..12-15: 37 first drafts were templates because Anthropic had
+ * retired the Sonnet model the writer asked for (lessons.md 2026-12-17).
+ */
+export function isAiFailureTemplate(p: Pick<RedraftPitch, "status" | "decision">): boolean {
+  if (p.status !== "auto_rejected" || p.decision === null || typeof p.decision !== "object") return false;
+  const reason = p.decision.fallback_reason;
+  return p.decision.path === "template" && typeof reason === "string" && reason.trim() !== "";
+}
+
+/**
  * May the autopilot write this prospect one fresh draft? Every pitch it has
  * (roots and follow-ups) was auto_rejected for its writing, the newest at
  * least REDRAFT_AFTER_DAYS ago, none of them is already a re-draft, and it has
@@ -205,6 +224,12 @@ export type RedraftPitch = {
  * other pitch (a draft, an approval, anything sent or sending) means no. The
  * prospect's own status, cooldown and do-not-contact checks, and a re-draft
  * that failed to generate (its audit row), are the caller's.
+ *
+ * A template written because the AI call failed (isAiFailureTemplate) is not
+ * a try: the rules above read the other pitches, and when it is the newest
+ * pitch it only has to be AI_FAILURE_REDRAFT_AFTER_DAYS old. While the AI is
+ * still down a re-draft is another such template, tried again a day later,
+ * inside REDRAFTS_PER_DAY, until the prospect has MAX_AI_FAILURE_TEMPLATES.
  * Returns the pitch the re-draft replaces (the newest), or null.
  */
 export function redraftOf(
@@ -212,13 +237,20 @@ export function redraftOf(
   now: Date,
   writerFixable: ReadonlySet<string>,
 ): string | null {
-  if (pitches.length === 0 || pitches.length >= 2) return null;
-  if (!pitches.every((p) => p.status === "auto_rejected" && rejectedForWriting(p.auto_rejected_reason, writerFixable))) return null;
+  if (pitches.length === 0) return null;
+  // An unreadable date would make "newest" and "old enough" guesses.
+  if (pitches.some((p) => Number.isNaN(Date.parse(p.created_at)))) return null;
+  if (pitches.filter((p) => isAiFailureTemplate(p)).length >= MAX_AI_FAILURE_TEMPLATES) return null;
+  const tries = pitches.filter((p) => !isAiFailureTemplate(p));
+  if (tries.length >= 2) return null;
+  if (!tries.every((p) => p.status === "auto_rejected" && rejectedForWriting(p.auto_rejected_reason, writerFixable))) return null;
   const isRedraft = (d: RedraftPitch["decision"]) => d !== null && typeof d === "object" && Object.hasOwn(d, REDRAFT_OF);
-  if (pitches.some((p) => isRedraft(p.decision))) return null;
-  const newest = [...pitches].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0]!;
-  const age = now.getTime() - Date.parse(newest.created_at);
-  if (!(age >= REDRAFT_AFTER_DAYS * 86_400_000)) return null;
+  if (tries.some((p) => isRedraft(p.decision))) return null;
+  const newestOf = (list: readonly RedraftPitch[]) => [...list].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0]!;
+  const ageOf = (p: RedraftPitch) => now.getTime() - Date.parse(p.created_at);
+  if (tries.length > 0 && !(ageOf(newestOf(tries)) >= REDRAFT_AFTER_DAYS * 86_400_000)) return null;
+  const newest = newestOf(pitches);
+  if (!(ageOf(newest) >= AI_FAILURE_REDRAFT_AFTER_DAYS * 86_400_000)) return null;
   return newest.id;
 }
 
