@@ -13,13 +13,17 @@ Done when:
 - [x] D2 refusal = failure: structuredCall reason "refusal", plus deep research, AI search, web dive, fact research (tests/anthropic-model.test.ts, tests/web-dive-dive.test.ts)
 - [x] D3 prices $2/$10/$0.10 cache read in computeCostUsd (tests/cost.test.ts fails 3/3 on old code)
 - [x] D4 tsc, lint, npm test 1902/1902, npm run build exit 0 (all after the last edit)
-- [ ] D5 live: cost_tracking rows sub_category claude-sonnet-5-5 and a first draft with decision.path claude (needs Pedro's "ship it")
-- [ ] D6 inbox resumed (sender_inbox.resumed audit row), first send, no new bounce
+- [x] D5a live: cost_tracking rows sub_category claude-sonnet-5-5 (follow-ups 16:00:40 and 16:07:06 UTC, ~$0.008 each), 0 [structuredCall] errors on dpl_AxTokoyXccUGj1XDE8CuaLoXR9Ap
+- [ ] D5b a new first draft with decision.path claude: not seen yet (the 16:01 discovery run failed on all 3 sources, pre-existing; check the next successful run)
+- [x] D6 inbox resumed 15:57:19 UTC (sender_inbox.resumed audit row under Pedro's id, cap 10); sends 16:00:41 (EN) and 16:07:07 (ES), 16:05 reply poll ok, 0 bounces
 Not doing here: Haiku 4.5 → Haiku 5.5; prompt rewrites; web_search tool version.
-Next Step: Pedro's "ship it" for the PR, then deploy, D5, resume inbox, D6.
+Next Step: check D5b after the next discovery run that finds new prospects.
 Follow-ups (Pedro decides):
 - [ ] Re-draft the 28 prospects whose only draft was an outage template (re-draft rule ignores "AI review did not run; written by a template"); 9 more already used their one re-draft
 - [ ] Health alarm when every new draft falls back to a template / an AI call returns not_found_error
+- [ ] Discovery sources (pre-existing since early Nov): brave/yellowpages runs abort on "duplicate key prospects_tenant_id_domain_key", Google Places "HTTP 400 Invalid circle" on most runs, DENUE blocked by a Radware captcha on every run (no Mexico discovery)
+## Review (2026-12-17)
+Shipped PR #85 as c7d902f. Checks: tsc, lint, 1902/1902 tests, build, CI 3/3; reviewer agent: 0 critical/serious, 4 refusal improvements applied, prefix-match suggestion rejected (Sonnet 5 rejects between_tools). Tech debt: @anthropic-ai/sdk 0.40.1 has no types for thinking between_tools / output_config (one documented cast in modelOptions).
 
 ## Sending paused: Safe Browsing flag on runna-check.vercel.app (2026-11-13, PR #79, branch fix/link-host-lock)
 pedro@runnareach.com paused since 2026-11-11 15:30 UTC. Google blocked all 4 first emails because the link address is flagged as phishing (its main page opened the sign-in page). Diagnosis in lessons.md 2026-11-13.
