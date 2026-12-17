@@ -13,13 +13,19 @@ Done when:
 - [x] D2 refusal = failure: structuredCall reason "refusal", plus deep research, AI search, web dive, fact research (tests/anthropic-model.test.ts, tests/web-dive-dive.test.ts)
 - [x] D3 prices $2/$10/$0.10 cache read in computeCostUsd (tests/cost.test.ts fails 3/3 on old code)
 - [x] D4 tsc, lint, npm test 1902/1902, npm run build exit 0 (all after the last edit)
-- [ ] D5 live: cost_tracking rows sub_category claude-sonnet-5-5 and a first draft with decision.path claude (needs Pedro's "ship it")
-- [ ] D6 inbox resumed (sender_inbox.resumed audit row), first send, no new bounce
+- [x] D5a live: cost_tracking rows sub_category claude-sonnet-5-5 (follow-ups 16:00:40 and 16:07:06 UTC, ~$0.008 each), 0 [structuredCall] errors on dpl_AxTokoyXccUGj1XDE8CuaLoXR9Ap
+- [x] D5b a new first draft with decision.path claude: 2 re-drafts 17:15:18 and 17:15:29 UTC (Sonnet 5.5 compose, Haiku critic pass 0.92 / 0.80, gate pass)
+- [x] D6 inbox resumed 15:57:19 UTC (sender_inbox.resumed audit row under Pedro's id, cap 10); sends 16:00:41 (EN) and 16:07:07 (ES), 16:05 reply poll ok, 0 bounces
 Not doing here: Haiku 4.5 → Haiku 5.5; prompt rewrites; web_search tool version.
-Next Step: Pedro's "ship it" for the PR, then deploy, D5, resume inbox, D6.
+Next Step: Pedro's "ship it" for PR #89 (alarm; safe now that AI-written reviewed drafts exist) and PR #87 (discovery); check each diff before merging.
 Follow-ups (Pedro decides):
-- [ ] Re-draft the 28 prospects whose only draft was an outage template (re-draft rule ignores "AI review did not run; written by a template"); 9 more already used their one re-draft
-- [ ] Health alarm when every new draft falls back to a template / an AI call returns not_found_error
+- [x] Re-draft the 37 outage-template prospects (28 with one draft + 9 whose one re-draft the outage ate): Pedro "Yes, rescue them", then "ship it"; PR #88 merged 17:12:38 UTC as f74ccf4, dpl_5ib6Dq9nniuZNss25DGkszjXZ5Dt READY; first tick 17:15: 2 re-drafts, both AI-written and reviewed, tick no error. The rest go at up to 10/day.
+- [ ] Deferred from PR #88's review: the 500-row re-draft scan now starts at 1 day old and could fill with young writing rejections (76 rejected first drafts in 30 days today, far below 500)
+- [ ] Health alarm when every new draft falls back to a template / an AI call returns not_found_error: PR #89 (branch claude/youthful-feynman-e43c91), CI green, not deployed. Ship only after an AI-written reviewed first draft exists (true since 17:15 UTC 12-17), or it fires once for the old outage
+- [ ] Discovery sources (pre-existing since early Nov): brave/yellowpages runs abort on "duplicate key prospects_tenant_id_domain_key", Google Places "HTTP 400 Invalid circle" on most runs, DENUE blocked by a Radware captcha on every run (no Mexico discovery): PR #87 fixes the first two (not deployed); DENUE is Pedro's decision
+- [ ] Reply audit 2026-12-17 (`tasks/audit-2026-12-17-replies.md`): 5 human replies in 911 emails, 0 interested, free check 0 uses since June; five free fixes ranked (1 seed test, 2 strip marketing/phishing signals, 3 ask for a reply in under 80 words, 4 write to owners in 2-3 industries, 5 Pedro's 2-minute Gmail search in pedro@runnareach.com). Pedro picks
+## Review (2026-12-17)
+Shipped PR #85 as c7d902f. Checks: tsc, lint, 1902/1902 tests, build, CI 3/3; reviewer agent: 0 critical/serious, 4 refusal improvements applied, prefix-match suggestion rejected (Sonnet 5 rejects between_tools). Tech debt: @anthropic-ai/sdk 0.40.1 has no types for thinking between_tools / output_config (one documented cast in modelOptions).
 
 ## Sending paused: Safe Browsing flag on runna-check.vercel.app (2026-11-13, PR #79, branch fix/link-host-lock)
 pedro@runnareach.com paused since 2026-11-11 15:30 UTC. Google blocked all 4 first emails because the link address is flagged as phishing (its main page opened the sign-in page). Diagnosis in lessons.md 2026-11-13.
@@ -146,7 +152,7 @@ Why (Pedro, 2026-11-09): Desloges reception forwarded our email to management an
 Funnel, last 30 days: 159 emails carried the link, 0 could auto-run (S.P.A.M. never sends `size`; the Hunter auto-runs only with industry + size + timesink); 22 clicks on 7 emails, 15 from one scanner; 0 real scans since 2026-06-25. A complete test link worked end to end (both test rows deleted on Pedro's OK, 2026-11-09). 55 of 159 links say `industry=other` (logistics, outdoor retail, colleges, industrial, distributors; "panadería" and "asesoría fiscal" are mapping misses).
 
 - [x] Email links start the audit without the size answer (2–10 + size switch); a scan saves only after a real interaction (runna-hunter PR #1, f13ab88, verified live 2026-11-09)
-- [ ] Week of 2026-11-16: compare tracked clicks with `hunter_scans` rows carrying `ref` (is anyone getting through now?)
+- [x] Week of 2026-11-16: compare tracked clicks with `hunter_scans` rows carrying `ref` (is anyone getting through now?): answered by the 2026-12-17 reply audit: 0 scans since 2026-06-25, 0 with a pitch code, while 18 first emails show a click since 10-19 (many look like link scanners)
 - [ ] Abuse guards: limit /api/generate and /api/recommend by their own calls, cap payload size, fail closed; contact form trap field + per-IP cap + save the lead before emailing; scan.js re-checks every redirect, ports 80/443 only
 - [ ] Contact form sends `ref` (the saved scan now holds the final findings, done in PR #1)
 - [ ] Honesty: Flash/table/analytics detection false positives; http fallback for http-only sites; benchmark stats from the approved library; La Comer proof MX only; Pedro decides whether the "no named clients" pitch rule covers the Hunter
