@@ -1,0 +1,18 @@
+[2026-12-17] A "load everything" select silently stops at 1000 rows, and the bug only appears once the table passes 1000
+WHAT HAPPENED: lib/discover/crawl-stage.ts and upload-actions.ts loaded "every prospect we already have" with one plain select for the duplicate check. Supabase answers at most 1000 rows per select, so once the tenant passed 1000 prospects (2026-10-27 14:46 UTC, 1013 rows, the minute of the first failure) every domain past row 1000 looked new. The single bulk insert then hit prospects_tenant_id_domain_key and failed the whole run. From then to 2026-12-17, 105 of 146 brave_search runs, 31 of 59 yellowpages_ca runs and every failed Canadian google_places run died this way. Fixed in lib/discover/known-prospects.ts: read in pages of 1000 with .order("id").range(), and save with upsert(..., { onConflict: "tenant_id,domain", ignoreDuplicates: true }) so a known domain is skipped and counted, never fatal.
+RULE: Any select meant to return "all rows" of a growing table pages with .order().range() until a short page (see lib/anthropic/cost-tracking.ts, lib/reports/snapshot.ts). A bulk insert into a table with a unique key uses ON CONFLICT DO NOTHING (upsert with ignoreDuplicates) and counts what it actually saved; one conflicting row must never cost the other rows. A test's fake db caps selects at 1000 rows like PostgREST does.
+TAGS: discovery, supabase, dedupe, testing
+
+[2026-12-17] Google Places rejects a locationBias circle over 50 km ("Invalid circle")
+WHAT HAPPENED: MX_STATE_GEO in lib/discover/crawl-stage.ts gave each Mexican state a 60-200 km bias circle. Google's text-search docs: "The radius must be between 0.0 and 50000.0, inclusive." Every Mexico google_places run failed with HTTP 400 "Invalid circle" (79 of 79 from 11-02 to 12-14); Canada never sends a circle, so Places looked "working" in project-state. lib/discover/sources/google-places.ts now caps the radius at MAX_BIAS_RADIUS_M (50 000).
+RULE: Before writing a numeric limit into an API request, read the field's documented range and cap it in the source module itself, so no caller can exceed it. When a source "works", split its success rate by market/input before believing it.
+TAGS: discovery, google-places, external-apis
+
+[2026-12-17] DENUE's Radware captcha is triggered by our fake Chrome User-Agent, not by Vercel's IP; and the stored token is invalid
+WHAT HAPPENED: lib/discover/sources/denue.ts sends a desktop-Chrome User-Agent. Same URL, dummy token: from a residential IP the Chrome label got a Radware 302 bot challenge and the label "node" got the real API answer ("No autorizado. Utilice una clave válida."). From the Supabase database server (an AWS datacenter IP, via pg_net with its own default label) the API also answered "No autorizado". Production's own runs on 10-12 and 10-19 (before Radware) got "No autorizado" with the real token, so the DENUE_API_KEY in Vercel is invalid as well. Not changed in code: Pedro decides on DENUE.
+RULE: Don't disguise a server request as a browser. Bot managers challenge a "browser" that runs no JavaScript and keeps no cookies. Send an honest label and test the exact request from both a home IP and a datacenter IP before blaming either one.
+TAGS: discovery, denue, external-apis, bot-protection
+
+## Out of scope, noticed
+- lib/discover/sources/denue.ts: sends a fake Chrome User-Agent (triggers Radware), and error text still says "INEGI restricts access to Mexican IP addresses" (not true from these tests). Fix with the new token, if Pedro keeps DENUE.
+- tasks/project-state.md "API integration status": Google Places "✅ working" was only true for Canada; Mexico failed every run until this fix.

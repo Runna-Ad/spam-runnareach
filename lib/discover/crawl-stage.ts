@@ -5,10 +5,11 @@ import type { Actor } from "@/lib/actor";
 import type { Database } from "@/lib/supabase/types";
 import { findDuplicate, normalizeDomain } from "./fuzzy-dedupe";
 import { isChainListing } from "./chain-filter";
+import { loadKnownProspects, saveNewProspects } from "./known-prospects";
 import { searchBrave, braveIsAvailable } from "./sources/brave-search";
 import { searchYellowPagesCA } from "./sources/yellowpages-ca";
 import { searchDenue, denueIsAvailable, deriveMexicoStateCode, MEXICO_STATE_CODES } from "./sources/denue";
-import { searchGooglePlaces, googlePlacesIsAvailable } from "./sources/google-places";
+import { searchGooglePlaces, googlePlacesIsAvailable, MAX_BIAS_RADIUS_M } from "./sources/google-places";
 import { searchWithClaude, claudeSearchIsAvailable, type ClaudeSearchIcp } from "./sources/claude-search";
 
 // ── Input schema ──────────────────────────────────────────────────────────────
@@ -115,18 +116,13 @@ export async function runCrawlWith(
   }
 
   // ── Load existing prospects for dedupe ──────────────────────────────────
-  const { data: existing, error: existingErr } = await supabase
-    .from("prospects")
-    .select("company_name, domain")
-    .eq("tenant_id", user.tenantId)
-    .returns<{ company_name: string; domain: string | null }[]>();
-
-  if (existingErr) {
-    await failRun(supabase, runRow.id, `Could not preload prospects: ${existingErr.message}`);
-    return { ok: false, error: `Could not preload prospects: ${existingErr.message}` };
+  const loaded = await loadKnownProspects(supabase, user.tenantId);
+  if (!loaded.ok) {
+    await failRun(supabase, runRow.id, `Could not preload prospects: ${loaded.error}`);
+    return { ok: false, error: `Could not preload prospects: ${loaded.error}` };
   }
 
-  const seen: { name: string; domain: string | null }[] = (existing ?? []).map((e) => ({
+  const seen: { name: string; domain: string | null }[] = loaded.rows.map((e) => ({
     name: e.company_name,
     domain: e.domain,
   }));
@@ -236,13 +232,16 @@ export async function runCrawlWith(
   }
 
   // ── Bulk insert ─────────────────────────────────────────────────────────
-  if (inserts.length > 0) {
-    const { error: insertErr } = await supabase.from("prospects").insert(inserts as never);
-    if (insertErr) {
-      await failRun(supabase, runRow.id, `Insert failed: ${insertErr.message}`);
-      return { ok: false, error: `Could not save prospects: ${insertErr.message}` };
-    }
+  // A domain we already have (one the check above missed, or another run saved
+  // a moment ago) is skipped and counted as a duplicate, never fails the run.
+  const save = await saveNewProspects(supabase, inserts);
+  if (!save.ok) {
+    await failRun(supabase, runRow.id, `Insert failed: ${save.error}`);
+    return { ok: false, error: `Could not save prospects: ${save.error}` };
   }
+  const skipped = inserts.length - save.saved;
+  candidates_new -= skipped;
+  candidates_duplicate += skipped;
 
   // Contact enrichment (SnapVerify → Anymail → Hunter) is intentionally NOT
   // run here. It only fires in pipeline-action.ts for prospects that score ≥70,
@@ -540,23 +539,27 @@ function resolveLocationForGeoApi(location: string | undefined, market: "CA" | "
   return location;
 }
 
-// Geo-center + radius for each Mexican state (INEGI code → lat/lng/radius).
-// Used as locationBias for Google Places to keep results inside the selected state.
+// Geo-center for each Mexican state's main city (INEGI code → lat/lng/radius).
+// Used as locationBias for Google Places. The query text already names the
+// state ("spa Nuevo León, Mexico"); the circle only tilts results toward the
+// metro area where most businesses are. Google refuses a circle over 50 km
+// ("Invalid circle"), so no radius here may exceed MAX_BIAS_RADIUS_M. The old
+// 60-200 km radii failed every Mexico run from 2026-10 to 2026-12-17.
 const MX_STATE_GEO: Record<string, { lat: number; lng: number; radiusMeters: number }> = {
-  "09": { lat: 19.4326, lng: -99.1332, radiusMeters: 60_000 },  // CDMX
-  "14": { lat: 20.6534, lng: -103.3460, radiusMeters: 120_000 }, // Jalisco
-  "19": { lat: 25.6866, lng: -100.3161, radiusMeters: 100_000 }, // Nuevo León
-  "15": { lat: 19.2965, lng: -99.6545, radiusMeters: 120_000 }, // Estado de México
-  "21": { lat: 19.0413, lng: -98.2062, radiusMeters: 100_000 }, // Puebla
-  "22": { lat: 20.5888, lng: -100.3899, radiusMeters: 80_000 }, // Querétaro
-  "11": { lat: 21.0190, lng: -101.2574, radiusMeters: 120_000 }, // Guanajuato
-  "26": { lat: 29.0730, lng: -110.9559, radiusMeters: 200_000 }, // Sonora
-  "28": { lat: 23.7369, lng: -99.1411, radiusMeters: 150_000 }, // Tamaulipas
-  "30": { lat: 19.1738, lng: -96.1342, radiusMeters: 200_000 }, // Veracruz
-  "31": { lat: 20.9674, lng: -89.6237, radiusMeters: 150_000 }, // Yucatán
-  "02": { lat: 32.5027, lng: -117.0037, radiusMeters: 150_000 }, // Baja California
-  "25": { lat: 24.8091, lng: -107.3940, radiusMeters: 150_000 }, // Sinaloa
-  "08": { lat: 28.6353, lng: -106.0889, radiusMeters: 200_000 }, // Chihuahua
+  "09": { lat: 19.4326, lng: -99.1332, radiusMeters: MAX_BIAS_RADIUS_M },  // CDMX
+  "14": { lat: 20.6534, lng: -103.3460, radiusMeters: MAX_BIAS_RADIUS_M }, // Jalisco (Guadalajara)
+  "19": { lat: 25.6866, lng: -100.3161, radiusMeters: MAX_BIAS_RADIUS_M }, // Nuevo León (Monterrey)
+  "15": { lat: 19.2965, lng: -99.6545, radiusMeters: MAX_BIAS_RADIUS_M },  // Estado de México (Toluca)
+  "21": { lat: 19.0413, lng: -98.2062, radiusMeters: MAX_BIAS_RADIUS_M },  // Puebla
+  "22": { lat: 20.5888, lng: -100.3899, radiusMeters: MAX_BIAS_RADIUS_M }, // Querétaro
+  "11": { lat: 21.0190, lng: -101.2574, radiusMeters: MAX_BIAS_RADIUS_M }, // Guanajuato
+  "26": { lat: 29.0730, lng: -110.9559, radiusMeters: MAX_BIAS_RADIUS_M }, // Sonora (Hermosillo)
+  "28": { lat: 23.7369, lng: -99.1411, radiusMeters: MAX_BIAS_RADIUS_M },  // Tamaulipas (Ciudad Victoria)
+  "30": { lat: 19.1738, lng: -96.1342, radiusMeters: MAX_BIAS_RADIUS_M },  // Veracruz
+  "31": { lat: 20.9674, lng: -89.6237, radiusMeters: MAX_BIAS_RADIUS_M },  // Yucatán (Mérida)
+  "02": { lat: 32.5027, lng: -117.0037, radiusMeters: MAX_BIAS_RADIUS_M }, // Baja California (Tijuana)
+  "25": { lat: 24.8091, lng: -107.3940, radiusMeters: MAX_BIAS_RADIUS_M }, // Sinaloa (Culiacán)
+  "08": { lat: 28.6353, lng: -106.0889, radiusMeters: MAX_BIAS_RADIUS_M }, // Chihuahua
 };
 
 /** Returns a locationBias for Google Places if we have geo data for the location code. */

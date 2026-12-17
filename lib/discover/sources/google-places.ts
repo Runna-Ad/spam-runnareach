@@ -21,6 +21,13 @@ import { normalizeDomain } from "../fuzzy-dedupe";
 const BASE_URL = "https://places.googleapis.com/v1/places:searchText";
 const FETCH_TIMEOUT_MS = 20_000;
 
+/**
+ * Google's limit for a locationBias circle: "The radius must be between 0.0
+ * and 50000.0, inclusive" (text-search docs). A wider one is HTTP 400 "Invalid
+ * circle", which failed every Mexico run from 2026-10 to 2026-12-17.
+ */
+export const MAX_BIAS_RADIUS_M = 50_000;
+
 // Fields to request — only what we need (billing is per-field in Places API)
 const FIELD_MASK = [
   "places.displayName",
@@ -54,9 +61,9 @@ export type GooglePlacesInput = {
   /** BCP-47 language code for results. Defaults to "en". */
   languageCode?: string;
   /**
-   * Optional circle bias — lat/lng center + radius in meters.
-   * When provided, results are biased toward this area.
-   * Use locationRestriction for hard geo-bounding.
+   * Optional circle bias — lat/lng center + radius in meters (capped at
+   * MAX_BIAS_RADIUS_M, Google's limit). When provided, results are biased
+   * toward this area. Use locationRestriction for hard geo-bounding.
    */
   locationBias?: { lat: number; lng: number; radiusMeters: number };
 };
@@ -97,7 +104,7 @@ export async function searchGooglePlaces(
     body.locationBias = {
       circle: {
         center: { latitude: input.locationBias.lat, longitude: input.locationBias.lng },
-        radius: input.locationBias.radiusMeters,
+        radius: Math.min(Math.max(input.locationBias.radiusMeters, 0), MAX_BIAS_RADIUS_M),
       },
     };
   }

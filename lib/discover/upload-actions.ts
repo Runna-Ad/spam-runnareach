@@ -6,6 +6,7 @@ import { requireUser } from "@/lib/auth";
 import { createClient } from "@/lib/supabase/server";
 import type { Database } from "@/lib/supabase/types";
 import { findDuplicate, normalizeDomain } from "./fuzzy-dedupe";
+import { loadKnownProspects, saveNewProspects } from "./known-prospects";
 
 const marketEnum = z.enum(["CA", "MX", "US", "LATAM"]);
 const languageEnum = z.enum(["en", "es"]);
@@ -77,18 +78,13 @@ export async function uploadProspects(
   }
 
   // Normalize + load the existing prospect set for client-side dedupe.
-  const { data: existing, error: existingErr } = await supabase
-    .from("prospects")
-    .select("company_name, domain")
-    .eq("tenant_id", user.tenantId)
-    .returns<{ company_name: string; domain: string | null }[]>();
-
-  if (existingErr) {
-    await failRun(runRow.id, `Could not preload prospects: ${existingErr.message}`);
-    return { ok: false, error: `Could not preload prospects: ${existingErr.message}` };
+  const loaded = await loadKnownProspects(supabase, user.tenantId);
+  if (!loaded.ok) {
+    await failRun(runRow.id, `Could not preload prospects: ${loaded.error}`);
+    return { ok: false, error: `Could not preload prospects: ${loaded.error}` };
   }
 
-  const seen: { name: string; domain: string | null }[] = (existing ?? []).map((e) => ({
+  const seen: { name: string; domain: string | null }[] = loaded.rows.map((e) => ({
     name: e.company_name,
     domain: e.domain,
   }));
@@ -140,13 +136,14 @@ export async function uploadProspects(
     });
   }
 
-  if (inserts.length > 0) {
-    const { error: insertErr } = await supabase.from("prospects").insert(inserts);
-    if (insertErr) {
-      await failRun(runRow.id, `Could not insert prospects: ${insertErr.message}`);
-      return { ok: false, error: `Could not insert prospects: ${insertErr.message}` };
-    }
+  // A domain we already have is skipped and counted, never fails the upload.
+  const save = await saveNewProspects(supabase, inserts);
+  if (!save.ok) {
+    await failRun(runRow.id, `Could not insert prospects: ${save.error}`);
+    return { ok: false, error: `Could not insert prospects: ${save.error}` };
   }
+  candidates_new -= inserts.length - save.saved;
+  candidates_duplicate += inserts.length - save.saved;
 
   // Close the run.
   const completedAt = new Date().toISOString();
