@@ -415,7 +415,7 @@ async function alarmReads(
       .is("parent_pitch_id", null).gte("sent_at", iso(30)).lte("sent_at", iso(15)).limit(1000),
     db.from("learning_arms").select("trials, updated_at").eq("tenant_id", tenantId).like("learner", "writer.%"),
     db.from("cron_heartbeats").select("job, last_ok_at, last_error_at, last_error, created_at"),
-    db.from("pitches").select("created_at, path:decision->>path, reason:decision->>fallback_reason").eq("tenant_id", tenantId)
+    db.from("pitches").select("created_at, path:decision->>path, reason:decision->>fallback_reason, critic_model:decision->critic->>model").eq("tenant_id", tenantId)
       .is("parent_pitch_id", null).gte("created_at", iso(AI_DOWN_LOOKBACK_DAYS)).order("created_at", { ascending: false }).limit(1000),
     db.from("audit_log").select(`created_at, reason:metadata->>${RESEARCH_AUDIT.reasonKey}`).eq("tenant_id", tenantId)
       .eq("action", RESEARCH_AUDIT.action).eq("metadata->>kind", RESEARCH_AUDIT.kind)
@@ -476,11 +476,15 @@ async function alarmReads(
   const aiWriter =
     ok("first drafts", drafts) && ok("research runs", research)
       ? {
-          drafts: ((drafts.data ?? []) as Array<{ created_at: string; path: string | null; reason: string | null }>).map((r) => ({
-            at: r.created_at,
-            path: r.path,
-            fallbackReason: r.reason,
-          })),
+          drafts: ((drafts.data ?? []) as Array<{ created_at: string; path: string | null; reason: string | null; critic_model: string | null }>).map(
+            (r) => ({
+              at: r.created_at,
+              path: r.path,
+              fallbackReason: r.reason,
+              // decision.critic is written only when the AI review ran (lib/pitches/review.ts composeWithReview).
+              criticRan: typeof r.critic_model === "string" && r.critic_model !== "",
+            }),
+          ),
           researchFailures: ((research.data ?? []) as Array<{ created_at: string; reason: string | null }>)
             .filter((r): r is { created_at: string; reason: string } => typeof r.reason === "string" && r.reason !== "")
             .map((r) => ({ at: r.created_at, reason: r.reason })),

@@ -29,7 +29,8 @@
  *   job_silent           a cron job (heartbeat.ts) missed 3 scheduled runs in a
  *                        row inside its window; no heartbeat row yet = silent
  *   ai_writer_down       the last 3 first drafts the AI writer tried all fell
- *                        back to a template because the AI call failed, across
+ *                        back to a template because the AI call failed, or went
+ *                        unreviewed because the AI review call failed, across
  *                        more than one tick; or an AI call (first draft or
  *                        research) got 404 not_found_error in the last 24h,
  *                        which means the model is retired or misnamed
@@ -137,13 +138,14 @@ export type HealthSnapshot = {
   heartbeats: Array<{ job: string; lastOkAt: string | null; lastErrorAt: string | null; lastError: string | null; createdAt: string | null }> | null;
   /**
    * What the AI writer did. drafts: first drafts (parent_pitch_id null) of the
-   * last AI_DOWN_LOOKBACK_DAYS, from pitches.decision (path, fallback_reason).
+   * last AI_DOWN_LOOKBACK_DAYS, from pitches.decision (path, fallback_reason,
+   * and whether decision.critic was written: the AI review ran).
    * researchFailures: research runs of the last AI_404_WINDOW_HOURS whose Claude
    * call failed (audit_log structured_research claude_fallback_reason).
    * null = not read (the rule stays silent).
    */
   aiWriter: {
-    drafts: Array<{ at: string; path: string | null; fallbackReason: string | null }>;
+    drafts: Array<{ at: string; path: string | null; fallbackReason: string | null; criticRan: boolean }>;
     researchFailures: Array<{ at: string; reason: string }>;
   } | null;
 };
@@ -530,10 +532,12 @@ export function jobSilent(s: HealthSnapshot): HealthProblem | null {
 
 /**
  * From 2026-10-17 to 2026-11-27 the writer produced 485 AI-written first drafts
- * and 4 templates because the AI call failed, never two in a row. Anthropic's
- * retirement of claude-sonnet-4-5-20250929 (2026-11-30) produced 37 in a row and
- * no first email for 17 days. Three in a row is past anything a working writer
- * has done.
+ * and 4 templates because the AI call failed, never two in a row; 8 of the 485
+ * were never reviewed (the review call failed or ran out of time), at most 2 in
+ * a row and each pair inside one tick. Anthropic's retirement of
+ * claude-sonnet-4-5-20250929 (2026-11-30) produced 37 templates in a row and no
+ * first email for 17 days. Three failures in a row, across ticks, is past
+ * anything a working writer has done.
  */
 export const AI_DOWN_STREAK = 3;
 /**
@@ -556,19 +560,30 @@ export const AI_404_WINDOW_HOURS = 24;
  */
 export const AI_CAP_HIT_PREFIX = "daily cap hit";
 /**
+ * Templates whose reason says the AI was never called: the budget cap, and the
+ * composer finding nothing to write about (lib/pitches/claude-composer.ts
+ * "no_case_studies", stored as "<reason>: <error>"). Tests pin both.
+ */
+export const AI_NOT_CALLED_PREFIXES: readonly string[] = [AI_CAP_HIT_PREFIX, "no_case_studies:"];
+/**
  * The audit row research writes after every run (lib/research/structured-research-stage.ts;
  * a test pins it): action prospect.scored, metadata.kind structured_research, and a failed
  * Claude call's "<reason>: <error>" in metadata.claude_fallback_reason.
  */
 export const RESEARCH_AUDIT = { action: "prospect.scored", kind: "structured_research", reasonKey: "claude_fallback_reason" } as const;
-/** The pitch writer's decision paths. website_* drafts (companies with no website) come from another writer. */
-const WRITER_PATHS: ReadonlySet<string> = new Set(["claude", "template"]);
 
 type WriterDraft = NonNullable<HealthSnapshot["aiWriter"]>["drafts"][number];
 
-/** The writer called the AI and the call failed: a template with a reason other than the budget cap. */
+/**
+ * The pitch writer called the AI and a call failed: a template with a reason
+ * that is not "the AI was never called", or an AI-written draft the AI review
+ * (CRITIC_MODEL, a second model) never ran on. The autopilot sends neither
+ * (governor: "written by a template", "AI review did not run"). website_* drafts
+ * (companies with no website) come from another writer and never count.
+ */
 export const aiCallFailed = (d: WriterDraft): boolean =>
-  d.path === "template" && !!d.fallbackReason && !d.fallbackReason.startsWith(AI_CAP_HIT_PREFIX);
+  (d.path === "claude" && !d.criticRan) ||
+  (d.path === "template" && !!d.fallbackReason && !AI_NOT_CALLED_PREFIXES.some((p) => d.fallbackReason?.startsWith(p)));
 
 /**
  * A stored reason that says the API answered 404 not_found_error: the model (or
@@ -585,10 +600,11 @@ const utc = (iso: string) => `${new Date(iso).toISOString().slice(0, 16).replace
 
 /**
  * The AI writer is down when it keeps failing, not when it is not asked: a
- * template written because the budget cap is spent, the API key is missing or
- * the company has no website (website_* paths) never called the AI, so it is
- * skipped, neither counted nor breaking a streak. An AI-written draft breaks it.
- * A 404 not_found_error never fixes itself, so one is enough.
+ * template written because the budget cap is spent, the API key is missing,
+ * there was nothing to write about, or the company has no website (website_*
+ * paths) never called the AI, so it is skipped, neither counted nor breaking a
+ * streak. An AI-written, AI-reviewed draft breaks it. A 404 not_found_error
+ * never fixes itself, so one is enough.
  */
 export function aiWriterDown(s: HealthSnapshot): HealthProblem | null {
   const w = s.aiWriter;
@@ -600,7 +616,7 @@ export function aiWriterDown(s: HealthSnapshot): HealthProblem | null {
   let latestError: string | null = null;
 
   const tried = w.drafts
-    .filter((d) => WRITER_PATHS.has(d.path ?? "") && inLast(d.at, AI_DOWN_LOOKBACK_DAYS * 24) && (d.path === "claude" || aiCallFailed(d)))
+    .filter((d) => inLast(d.at, AI_DOWN_LOOKBACK_DAYS * 24) && (d.path === "claude" || aiCallFailed(d)))
     .sort((a, b) => ms(b.at) - ms(a.at))
     .slice(0, AI_DOWN_STREAK);
   const newest = tried[0];
@@ -612,10 +628,15 @@ export function aiWriterDown(s: HealthSnapshot): HealthProblem | null {
     tried.every(aiCallFailed) &&
     ms(newest.at) - ms(oldest.at) >= AI_DOWN_MIN_SPAN_MINUTES * 60_000
   ) {
-    parts.push(
-      `The last ${AI_DOWN_STREAK} first drafts the writer tried (${utc(oldest.at)} to ${utc(newest.at)}) all fell back to a template because the AI call failed (pitches.decision.fallback_reason).`,
-    );
-    latestError = newest.fallbackReason;
+    const unreviewed = tried.filter((d) => d.path === "claude").length;
+    const how =
+      unreviewed === 0
+        ? "all fell back to a template because the AI call failed"
+        : unreviewed === tried.length
+          ? "were AI-written but never reviewed: the AI review call failed"
+          : `all failed: ${tried.length - unreviewed} fell back to a template because the AI call failed, ${unreviewed} were AI-written but never reviewed`;
+    parts.push(`The last ${AI_DOWN_STREAK} first drafts the writer tried (${utc(oldest.at)} to ${utc(newest.at)}) ${how} (pitches.decision).`);
+    latestError = tried.find((d) => d.path === "template")?.fallbackReason ?? null;
   }
 
   const notFound = [
@@ -644,13 +665,13 @@ export function aiWriterDown(s: HealthSnapshot): HealthProblem | null {
     title: "The AI writer is down",
     detail: parts.join("\n"),
     stops:
-      "First emails: every new draft falls back to a template, and the autopilot never sends a template as a first email, so no new company is emailed. Follow-ups fall back to templates too.",
+      "First emails: a draft written by a template or never reviewed is never sent automatically, so no new company is emailed. Follow-ups use the same AI and may fall back to templates too.",
     action:
       "Read the latest error above. A 404 not_found_error means the model id is retired or wrong: put a current id in lib/anthropic/client.ts " +
-      "(ANTHROPIC_DEFAULT_MODEL, ANTHROPIC_HAIKU_MODEL; Anthropic's model deprecations page lists retirement dates) and deploy. " +
-      'For any other error, search the Vercel logs for "[structuredCall]" (each line has status= and type=). ' +
+      "(ANTHROPIC_DEFAULT_MODEL writes, ANTHROPIC_HAIKU_MODEL reviews; Anthropic's model deprecations page lists retirement dates) and deploy. " +
+      'For any other error, or drafts that were never reviewed, search the Vercel logs for "[structuredCall]" (each line has model=, status= and type=). ' +
       `Drafts written meanwhile were auto-rejected; re-draft them on ${s.appUrl}/pitches once it works. ` +
-      "This repeats about once a day until a draft is AI-written again and no 404 has been seen for 24h.",
+      "This repeats about once a day until a draft is AI-written and reviewed again and no 404 has been seen for 24h.",
   };
 }
 

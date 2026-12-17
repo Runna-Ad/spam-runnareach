@@ -52,8 +52,11 @@ function snap(now: Date, aiWriter: HealthSnapshot["aiWriter"]): HealthSnapshot {
 }
 
 const writer = (drafts: Draft[], researchFailures: AiWriter["researchFailures"] = []): AiWriter => ({ drafts, researchFailures });
-const ai = (s: string): Draft => ({ at: iso(s), path: "claude", fallbackReason: null });
-const failed = (s: string, reason: string): Draft => ({ at: iso(s), path: "template", fallbackReason: reason });
+const ai = (s: string): Draft => ({ at: iso(s), path: "claude", fallbackReason: null, criticRan: true });
+/** AI-written, but the AI review never ran on it (decision.critic null). */
+const unreviewed = (s: string): Draft => ({ at: iso(s), path: "claude", fallbackReason: null, criticRan: false });
+const failed = (s: string, reason: string): Draft => ({ at: iso(s), path: "template", fallbackReason: reason, criticRan: false });
+const other = (s: string, path: string | null, fallbackReason: string | null = null): Draft => ({ at: iso(s), path, fallbackReason, criticRan: false });
 
 /** The health check's runs (0053): 13:25 every day, and 15:25-23:25 on weekdays. */
 function healthRuns(from: string, to: string): Date[] {
@@ -214,21 +217,44 @@ test("one tick of failed drafts is a blip: silent; the next tick failing too fir
   assert.ok(aiWriterDown(snap(at("12-09T16:25:00"), writer([...blip, failed("12-09T16:15:05", OVERLOADED)]))));
 });
 
-test("October's failures were never two in a row: silent at every run", () => {
-  // 485 AI-written first drafts and 4 AI failures 2026-10-17..11-27 (pitches.decision);
-  // the failures at their real times and reasons, AI-written drafts at every tick around them.
+test("healthy history (October to November) never fired: silent at every run", () => {
+  // 485 AI-written first drafts 2026-10-17..11-27 (pitches.decision). At their real times:
+  // the 4 that fell back to a template because the AI call failed (never two in a row) and
+  // the 8 the AI review never ran on (at most two in a row, each pair inside one tick).
+  // AI-written, reviewed drafts at every tick around them.
   const drafts: Draft[] = [
     failed("10-17T06:15:57", "unknown: Request timed out."),
     failed("10-18T09:30:42", "parse: Schema validation failed: pain_id:Required"),
     failed("10-20T09:15:21", "parse: Schema validation failed: pain_id:Required"),
     failed("10-21T09:49:36", "hallucinated_pain: Claude returned unknown pain_id 44444444-4444-4444-4444-444444444045"),
+    ...["10-24T11:00:27", "10-27T15:00:26", "10-27T15:00:43", "10-28T15:45:35", "10-29T17:00:23", "10-29T17:45:28", "10-29T17:45:54", "11-05T17:30:28"].map(unreviewed),
   ];
-  for (let t = at("10-16T00:00:00").getTime(); t < at("10-23T00:00:00").getTime(); t += HOUR / 4) {
-    drafts.push({ at: new Date(t).toISOString(), path: "claude", fallbackReason: null });
+  for (let t = at("10-16T00:00:00").getTime(); t < at("11-06T00:00:00").getTime(); t += HOUR / 4) {
+    drafts.push({ at: new Date(t).toISOString(), path: "claude", fallbackReason: null, criticRan: true });
   }
-  for (let t = at("10-16T00:25:00").getTime(); t < at("10-23T00:00:00").getTime(); t += HOUR) {
+  for (let t = at("10-16T00:25:00").getTime(); t < at("11-06T00:00:00").getTime(); t += HOUR) {
     assert.equal(aiWriterDown(snap(new Date(t), writer(drafts))), null, new Date(t).toISOString());
   }
+});
+
+// ── The review model failing (decision.critic null) ─────────────────────────
+
+test("a retired review model: drafts AI-written but never reviewed, across ticks, fire", () => {
+  // The writer works, the AI review (CRITIC_MODEL, a second model) fails on every draft:
+  // each is saved as path "claude" with critic null, held "AI review did not run", never sent.
+  const drafts = [ai("12-09T15:30:05"), unreviewed("12-09T15:45:05"), unreviewed("12-09T15:45:30"), unreviewed("12-09T16:00:05")];
+  assert.equal(aiWriterDown(snap(at("12-09T15:55:00"), writer(drafts))), null, "two, then a reviewed draft");
+  const p = aiWriterDown(snap(at("12-09T16:25:00"), writer(drafts)));
+  assert.ok(p);
+  assert.match(p.detail, /^The last 3 first drafts the writer tried \(2026-12-09 15:45 UTC to 2026-12-09 16:00 UTC\) were AI-written but never reviewed: the AI review call failed/);
+  assert.doesNotMatch(p.detail, /Latest error/, "the review's error is not stored; the action points to the logs");
+  assert.match(p.action, /ANTHROPIC_HAIKU_MODEL reviews/);
+  assert.match(p.action, /never reviewed, search the Vercel logs/);
+
+  const mixed = aiWriterDown(snap(at("12-09T16:25:00"), writer([...drafts.slice(0, 3), failed("12-09T16:00:05", OVERLOADED)])));
+  assert.ok(mixed);
+  assert.match(mixed.detail, /all failed: 1 fell back to a template because the AI call failed, 2 were AI-written but never reviewed/);
+  assert.match(mixed.detail, /Latest error: rate_limit: 529/);
 });
 
 // ── Ordinary templates: silent ───────────────────────────────────────────────
@@ -237,14 +263,17 @@ const CAP = `${AI_CAP_HIT_PREFIX} (spent $3.02 of $3.00)`;
 const hourly = (n: number, make: (s: string) => Draft) =>
   Array.from({ length: n }, (_, i) => make(`12-09T${String(15 + i).padStart(2, "0")}:00:05`));
 
-test("templates that never called the AI are silent: budget cap, no API key, no website", () => {
+const NOTHING_TO_WRITE = "no_case_studies: No case studies and no pains — nothing to compose.";
+
+test("templates that never called the AI are silent: budget cap, no API key, nothing to write, no website", () => {
   const now = at("12-09T22:25:00");
   const cases: Array<[string, Draft[]]> = [
     ["budget cap spent", hourly(6, (s) => failed(s, CAP))],
-    ["no API key (template, no reason)", hourly(6, (s) => ({ at: iso(s), path: "template", fallbackReason: null }))],
-    ["no website (website_template)", hourly(6, (s) => ({ at: iso(s), path: "website_template", fallbackReason: null }))],
-    ["no website, AI-written (website_claude)", hourly(6, (s) => ({ at: iso(s), path: "website_claude", fallbackReason: null }))],
-    ["a decision without a path", hourly(6, (s) => ({ at: iso(s), path: null, fallbackReason: null }))],
+    ["no API key (template, no reason)", hourly(6, (s) => other(s, "template"))],
+    ["nothing to write about (no_case_studies)", hourly(6, (s) => failed(s, NOTHING_TO_WRITE))],
+    ["no website (website_template)", hourly(6, (s) => other(s, "website_template"))],
+    ["no website, AI-written, no review (website_claude)", hourly(6, (s) => other(s, "website_claude"))],
+    ["a decision without a path", hourly(6, (s) => other(s, null))],
   ];
   for (const [name, drafts] of cases) {
     assert.equal(aiWriterDown(snap(now, writer([ai("12-09T14:00:05"), ...drafts]))), null, name);
@@ -259,9 +288,10 @@ test("a template that never called the AI neither counts nor breaks a streak", (
     ai("12-09T14:00:05"),
     failed("12-09T15:00:05", OVERLOADED),
     failed("12-09T15:05:05", CAP),
-    { at: iso("12-09T15:10:05"), path: "website_template", fallbackReason: null },
+    other("12-09T15:10:05", "website_template"),
     failed("12-09T15:15:05", OVERLOADED),
-    { at: iso("12-09T15:20:05"), path: "template", fallbackReason: null },
+    other("12-09T15:20:05", "template"),
+    failed("12-09T15:22:05", NOTHING_TO_WRITE),
   ];
   assert.equal(aiWriterDown(snap(at("12-09T15:25:00"), writer(drafts))), null, "two AI failures");
   assert.ok(aiWriterDown(snap(at("12-09T16:25:00"), writer([...drafts, failed("12-09T16:00:05", OVERLOADED)]))));
@@ -341,7 +371,13 @@ test("the writer's fallback reasons and paths are the ones the rule reads", () =
   assert.match(writerSrc, /claudeFallbackReason = `\$\{reviewed\.reason\}: \$\{reviewed\.error/, "AI failure reason");
   assert.match(writerSrc, /path: method === "claude" \? "claude" : "template"/);
   assert.match(writerSrc, /fallback_reason: claudeFallbackReason/);
+  assert.match(writerSrc, /\n\s+critic,\n/, "the decision stores composeWithReview's critic as is");
   assert.match(source("lib/pitches/website-pitch-stage.ts"), /path: method === "claude" \? "website_claude" : "website_template"/);
+  // decision.critic (with its model) exists only when the AI review ran at least once.
+  assert.match(source("lib/pitches/review.ts"), /const critic: CriticVerdict \| null = reviewed\s*\?\s*\{\s*model: CRITIC_MODEL,/);
+  // The composer's "nothing to write about" refusal never calls the AI; stored as "<reason>: <error>".
+  assert.match(source("lib/pitches/claude-composer.ts"), /reason: "no_case_studies",\s*usage: null/);
+  assert.ok(isModelNotFound(NOTHING_TO_WRITE) === false);
 });
 
 test("research's audit row is the one the snapshot reads", () => {
@@ -351,7 +387,7 @@ test("research's audit row is the one the snapshot reads", () => {
   assert.ok(research.includes(`${RESEARCH_AUDIT.reasonKey}: claudeFallbackReason`));
   assert.match(research, /claudeFallbackReason = `\$\{claudeResult\.reason\}: \$\{claudeResult\.error/);
   const snapshot = source("lib/reports/snapshot.ts");
-  assert.ok(snapshot.includes("path:decision->>path, reason:decision->>fallback_reason"));
+  assert.ok(snapshot.includes("path:decision->>path, reason:decision->>fallback_reason, critic_model:decision->critic->>model"));
   assert.ok(snapshot.includes('.is("parent_pitch_id", null).gte("created_at", iso(AI_DOWN_LOOKBACK_DAYS))'));
   assert.ok(snapshot.includes("reason:metadata->>${RESEARCH_AUDIT.reasonKey}"));
   assert.ok(snapshot.includes('.eq("metadata->>kind", RESEARCH_AUDIT.kind)'));

@@ -58,7 +58,7 @@ function healthy(now: Date = NOW): HealthSnapshot {
     learning: { dueRootSends: [], writerArms: [{ trials: 0, updatedAt: ago(0.2, now) }] },
     heartbeats: [],
     // The writer's last draft was AI-written; no research call failed.
-    aiWriter: { drafts: [{ at: ago(1, now), path: "claude", fallbackReason: null }], researchFailures: [] },
+    aiWriter: { drafts: [{ at: ago(1, now), path: "claude", fallbackReason: null, criticRan: true }], researchFailures: [] },
   };
 }
 
@@ -210,7 +210,7 @@ test("budget cap, breaker trips and a quiet day are not emergencies", () => {
   assert.deepEqual(findProblems(s), []);
   // aiWriter shows drafts written as templates because the budget cap was hit: still silent.
   s.aiWriter = {
-    drafts: [1, 2, 3, 4, 5].map((h) => ({ at: ago(h), path: "template", fallbackReason: "daily cap hit (spent $3.02 of $3.00)" })),
+    drafts: [1, 2, 3, 4, 5].map((h) => ({ at: ago(h), path: "template", fallbackReason: "daily cap hit (spent $3.02 of $3.00)", criticRan: false })),
     researchFailures: [{ at: ago(1), reason: "daily cap hit (spent $3.02 of $3.00)" }],
   };
   assert.deepEqual(findProblems(s), []);

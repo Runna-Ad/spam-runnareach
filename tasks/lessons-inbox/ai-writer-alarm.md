@@ -3,7 +3,13 @@ WHAT HAPPENED: Building the ai_writer_down health alarm (lib/reports/health.ts a
 RULE: When an alarm counts consecutive failures of a batched job, require the streak to span more than one batch (here: oldest to newest at least 10 minutes, ticks are 15 apart), and read every caller of the failing dependency, not only the one you care about: the earliest caller in the pipeline is the earliest alarm. Skip states that never called the dependency (budget cap, no key, other writer) rather than letting them break or extend the streak.
 TAGS: health, monitoring, anthropic, autopilot
 
+[2026-12-17] A draft pipeline with two models fails silently on the second one
+WHAT HAPPENED: The first version of ai_writer_down watched only the writer (Sonnet). The independent review found that the AI review step (lib/pitches/review.ts CRITIC_MODEL = Haiku) swallows its own failure: the draft is saved as path "claude" with decision.critic null, the governor holds it "AI review did not run", and nothing stores the error. A retired Haiku would have repeated the 17-day outage with the alarm silent. Fixed by counting "AI-written, never reviewed" as a failed call (8 of 485 healthy drafts, at most 2 in a row inside one tick).
+RULE: When alarming on an AI pipeline, list every model call a draft needs before it can be sent and give each a stored trace the alarm can read. A step that logs and continues ("never silent" in a console.warn) is still silent to the health check.
+TAGS: health, monitoring, anthropic, review
+
 ## Out of scope, noticed
+- lib/pitches/review.ts: the review's error text (criticErrors) is logged but never stored, so the alarm can say "never reviewed" but not why; the owner has to read Vercel logs.
 - app/api/pitches/follow-up/route.ts: a follow-up whose AI call fails with no usage (a 404 returns none) leaves no row anywhere; only the console log shows it. The 85 outage follow-ups that went out as templates are invisible to the DB.
 - The alarm checks 404 only for its one-failure trigger. A revoked key (401) or an empty credit balance (400 "credit balance is too low", 159 research failures 2026-07-02..07-08) are as permanent and are caught only by the 3-draft streak, i.e. only once drafting runs.
 - A template written with no ANTHROPIC_API_KEY stores fallback_reason null, so neither the alarm nor anyone reading decision can tell it from other null-reason templates. 0 such drafts in 120 days.
