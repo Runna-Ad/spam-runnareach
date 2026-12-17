@@ -57,6 +57,8 @@ function healthy(now: Date = NOW): HealthSnapshot {
     tickErrors: [],
     learning: { dueRootSends: [], writerArms: [{ trials: 0, updatedAt: ago(0.2, now) }] },
     heartbeats: [],
+    // The writer's last draft was AI-written; no research call failed.
+    aiWriter: { drafts: [{ at: ago(1, now), path: "claude", fallbackReason: null }], researchFailures: [] },
   };
 }
 
@@ -203,8 +205,14 @@ test("AI cap reached, no discovery for hours, nothing waiting: silent (the tick 
 test("budget cap, breaker trips and a quiet day are not emergencies", () => {
   const s = healthy();
   s.pending = [];
-  // Nothing in the snapshot even carries spend or breaker trips: the rules cannot see them.
-  assert.deepEqual(Object.keys(s).sort(), ["appUrl", "autopilot", "heartbeats", "inboxes", "learning", "now", "pending", "recentSends", "tickErrors"]);
+  // Nothing in the snapshot carries spend or breaker trips: the rules cannot see them.
+  assert.deepEqual(Object.keys(s).sort(), ["aiWriter", "appUrl", "autopilot", "heartbeats", "inboxes", "learning", "now", "pending", "recentSends", "tickErrors"]);
+  assert.deepEqual(findProblems(s), []);
+  // aiWriter shows drafts written as templates because the budget cap was hit: still silent.
+  s.aiWriter = {
+    drafts: [1, 2, 3, 4, 5].map((h) => ({ at: ago(h), path: "template", fallbackReason: "daily cap hit (spent $3.02 of $3.00)" })),
+    researchFailures: [{ at: ago(1), reason: "daily cap hit (spent $3.02 of $3.00)" }],
+  };
   assert.deepEqual(findProblems(s), []);
 });
 

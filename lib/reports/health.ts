@@ -28,15 +28,22 @@
  *                        2+ ticks in the last 24h
  *   job_silent           a cron job (heartbeat.ts) missed 3 scheduled runs in a
  *                        row inside its window; no heartbeat row yet = silent
+ *   ai_writer_down       the last 3 first drafts the AI writer tried all fell
+ *                        back to a template because the AI call failed, across
+ *                        more than one tick; or an AI call (first draft or
+ *                        research) got 404 not_found_error in the last 24h,
+ *                        which means the model is retired or misnamed
  * Not emergencies, by design: the AI budget cap, the daily-cap drip, cooldowns,
  * weekends, hours outside a job's window, a quiet day, one failing tick, no
  * 15-day-old sends yet (nothing has settled), an inbox with a daily cap of 0,
- * an inbox a person paused on purpose.
+ * an inbox a person paused on purpose, a template written because the AI
+ * budget is spent or the company has no website, one tick whose drafts all
+ * failed (a short Anthropic blip).
  *
  * Dedupe: an audit_log row (action health.alert, metadata.kind = the rule) is
  * written after an email goes out; a rule with such a row in the last 24h is
- * not emailed again. Tested in tests/reports-health.test.ts and
- * tests/health-alarms.test.ts.
+ * not emailed again. Tested in tests/reports-health.test.ts,
+ * tests/health-alarms.test.ts and tests/ai-writer-alarm.test.ts.
  */
 
 import { CRON_JOBS, cronsOf, type CronJob } from "./heartbeat.ts";
@@ -79,7 +86,8 @@ export type HealthRule =
   | "inbox_paused"
   | "tick_errors"
   | "learning_stalled"
-  | "job_silent";
+  | "job_silent"
+  | "ai_writer_down";
 
 export type HealthSnapshot = {
   now: string;
@@ -127,6 +135,17 @@ export type HealthSnapshot = {
   } | null;
   /** cron_heartbeats rows (0051). null = not read. */
   heartbeats: Array<{ job: string; lastOkAt: string | null; lastErrorAt: string | null; lastError: string | null; createdAt: string | null }> | null;
+  /**
+   * What the AI writer did. drafts: first drafts (parent_pitch_id null) of the
+   * last AI_DOWN_LOOKBACK_DAYS, from pitches.decision (path, fallback_reason).
+   * researchFailures: research runs of the last AI_404_WINDOW_HOURS whose Claude
+   * call failed (audit_log structured_research claude_fallback_reason).
+   * null = not read (the rule stays silent).
+   */
+  aiWriter: {
+    drafts: Array<{ at: string; path: string | null; fallbackReason: string | null }>;
+    researchFailures: Array<{ at: string; reason: string }>;
+  } | null;
 };
 
 export type HealthProblem = {
@@ -507,6 +526,134 @@ export function jobSilent(s: HealthSnapshot): HealthProblem | null {
   };
 }
 
+// ── AI writer down ───────────────────────────────────────────────────────────
+
+/**
+ * From 2026-10-17 to 2026-11-27 the writer produced 485 AI-written first drafts
+ * and 4 templates because the AI call failed, never two in a row. Anthropic's
+ * retirement of claude-sonnet-4-5-20250929 (2026-11-30) produced 37 in a row and
+ * no first email for 17 days. Three in a row is past anything a working writer
+ * has done.
+ */
+export const AI_DOWN_STREAK = 3;
+/**
+ * One tick writes up to 4 drafts within a minute or two, so a short Anthropic
+ * blip can fail all of them. The streak must span more than one tick (ticks
+ * run 15 minutes apart in the send window).
+ */
+export const AI_DOWN_MIN_SPAN_MINUTES = 10;
+/**
+ * How far back the streak looks: drafting stops on quiet days, weekends and
+ * while sending is paused, and the streak stands until the writer tries again.
+ */
+export const AI_DOWN_LOOKBACK_DAYS = 7;
+/** The health check runs at least once a day (0053), so a day-long window sees every 404. */
+export const AI_404_WINDOW_HOURS = 24;
+/**
+ * The fallback reason the writer stores when the daily AI budget is spent
+ * (lib/pitches/pitch-stage.ts; a test pins it): that template never called the
+ * AI, so it says nothing about whether the AI works.
+ */
+export const AI_CAP_HIT_PREFIX = "daily cap hit";
+/**
+ * The audit row research writes after every run (lib/research/structured-research-stage.ts;
+ * a test pins it): action prospect.scored, metadata.kind structured_research, and a failed
+ * Claude call's "<reason>: <error>" in metadata.claude_fallback_reason.
+ */
+export const RESEARCH_AUDIT = { action: "prospect.scored", kind: "structured_research", reasonKey: "claude_fallback_reason" } as const;
+/** The pitch writer's decision paths. website_* drafts (companies with no website) come from another writer. */
+const WRITER_PATHS: ReadonlySet<string> = new Set(["claude", "template"]);
+
+type WriterDraft = NonNullable<HealthSnapshot["aiWriter"]>["drafts"][number];
+
+/** The writer called the AI and the call failed: a template with a reason other than the budget cap. */
+export const aiCallFailed = (d: WriterDraft): boolean =>
+  d.path === "template" && !!d.fallbackReason && !d.fallbackReason.startsWith(AI_CAP_HIT_PREFIX);
+
+/**
+ * A stored reason that says the API answered 404 not_found_error: the model (or
+ * endpoint) does not exist. Never transient. Stored as "<reason>: <error>", the
+ * error starting with the HTTP status (lib/anthropic/client.ts structuredCall).
+ */
+export function isModelNotFound(reason: string | null): boolean {
+  return !!reason && /not_found_error|(?:^|:\s)404\b/.test(reason);
+}
+
+const modelIn = (reason: string): string | null => /model: ([A-Za-z0-9._-]+)/.exec(reason)?.[1] ?? null;
+const redactKey = (text: string) => text.replace(/sk-ant-[A-Za-z0-9_-]{20,}/g, "[REDACTED]");
+const utc = (iso: string) => `${new Date(iso).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+
+/**
+ * The AI writer is down when it keeps failing, not when it is not asked: a
+ * template written because the budget cap is spent, the API key is missing or
+ * the company has no website (website_* paths) never called the AI, so it is
+ * skipped, neither counted nor breaking a streak. An AI-written draft breaks it.
+ * A 404 not_found_error never fixes itself, so one is enough.
+ */
+export function aiWriterDown(s: HealthSnapshot): HealthProblem | null {
+  const w = s.aiWriter;
+  if (!w) return null;
+  const now = new Date(s.now).getTime();
+  const ms = (iso: string) => new Date(iso).getTime();
+  const inLast = (iso: string, hours: number) => ms(iso) <= now && now - ms(iso) <= hours * HOUR;
+  const parts: string[] = [];
+  let latestError: string | null = null;
+
+  const tried = w.drafts
+    .filter((d) => WRITER_PATHS.has(d.path ?? "") && inLast(d.at, AI_DOWN_LOOKBACK_DAYS * 24) && (d.path === "claude" || aiCallFailed(d)))
+    .sort((a, b) => ms(b.at) - ms(a.at))
+    .slice(0, AI_DOWN_STREAK);
+  const newest = tried[0];
+  const oldest = tried[tried.length - 1];
+  if (
+    newest &&
+    oldest &&
+    tried.length === AI_DOWN_STREAK &&
+    tried.every(aiCallFailed) &&
+    ms(newest.at) - ms(oldest.at) >= AI_DOWN_MIN_SPAN_MINUTES * 60_000
+  ) {
+    parts.push(
+      `The last ${AI_DOWN_STREAK} first drafts the writer tried (${utc(oldest.at)} to ${utc(newest.at)}) all fell back to a template because the AI call failed (pitches.decision.fallback_reason).`,
+    );
+    latestError = newest.fallbackReason;
+  }
+
+  const notFound = [
+    ...w.drafts
+      .filter((d) => inLast(d.at, AI_404_WINDOW_HOURS) && aiCallFailed(d) && isModelNotFound(d.fallbackReason))
+      .map((d) => ({ at: d.at, reason: d.fallbackReason as string, source: "draft" as const })),
+    ...w.researchFailures
+      .filter((r) => inLast(r.at, AI_404_WINDOW_HOURS) && isModelNotFound(r.reason))
+      .map((r) => ({ ...r, source: "research" as const })),
+  ].sort((a, b) => ms(b.at) - ms(a.at));
+  const last404 = notFound[0];
+  if (last404) {
+    const drafts = notFound.filter((x) => x.source === "draft").length;
+    const model = notFound.map((x) => modelIn(x.reason)).find((m) => m !== null);
+    parts.push(
+      `${notFound.length} AI call(s) in the last ${AI_404_WINDOW_HOURS}h got 404 not_found_error (${drafts} first draft(s), ${notFound.length - drafts} research run(s)), the latest ${utc(last404.at)}. ` +
+        `A 404 means Anthropic does not know the model${model ? ` ${model}` : ""}: it was retired or its id is wrong. It does not fix itself.`,
+    );
+    latestError = last404.reason;
+  }
+
+  if (parts.length === 0) return null;
+  if (latestError) parts.push(`Latest error: ${redactKey(latestError).slice(0, 240)}`);
+  return {
+    kind: "ai_writer_down",
+    title: "The AI writer is down",
+    detail: parts.join("\n"),
+    stops:
+      "First emails: every new draft falls back to a template, and the autopilot never sends a template as a first email, so no new company is emailed. Follow-ups fall back to templates too.",
+    action:
+      "Read the latest error above. A 404 not_found_error means the model id is retired or wrong: put a current id in lib/anthropic/client.ts " +
+      "(ANTHROPIC_DEFAULT_MODEL, ANTHROPIC_HAIKU_MODEL; Anthropic's model deprecations page lists retirement dates) and deploy. " +
+      'For any other error, search the Vercel logs for "[structuredCall]" (each line has status= and type=). ' +
+      `Drafts written meanwhile were auto-rejected; re-draft them on ${s.appUrl}/pitches once it works. ` +
+      "This repeats about once a day until a draft is AI-written again and no 404 has been seen for 24h.",
+  };
+}
+
 export const HEALTH_RULES: ReadonlyArray<(s: HealthSnapshot) => HealthProblem | null> = [
   googleDisconnected,
   autopilotStopped,
@@ -515,6 +662,7 @@ export const HEALTH_RULES: ReadonlyArray<(s: HealthSnapshot) => HealthProblem | 
   tickErrors,
   learningStalled,
   jobSilent,
+  aiWriterDown,
 ];
 
 export function findProblems(s: HealthSnapshot): HealthProblem[] {
