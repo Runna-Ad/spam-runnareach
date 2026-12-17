@@ -11,16 +11,56 @@ import type { z } from "zod";
 const NO_KEEPALIVE_AGENT = new https.Agent({ keepAlive: false });
 
 /**
- * Single shared Anthropic client. Pinned to a specific Sonnet 4.5
- * snapshot so behavior changes are explicit (and we can decide when to
- * upgrade). Per-call timeout 15s — research/score/pitch are interactive
- * and shouldn't block longer than that.
+ * Single shared Anthropic client. Pinned to a named Sonnet so behavior
+ * changes are explicit (and we can decide when to upgrade). Per-call
+ * timeout 20s — research/score/pitch are interactive and shouldn't block
+ * longer than that.
+ *
+ * Sonnet 5.5 since 2026-12-17: the pinned Sonnet 4.5 snapshot was retired
+ * by Anthropic on 2026-11-30 and every call to it returned a 404, so every
+ * first email fell back to a template the autopilot never sends.
  *
  * For cost-sensitive simple classifications (reply intent, ICP suggest)
  * callers can pass `model: "claude-haiku-4-5"` to override per call.
  */
-export const ANTHROPIC_DEFAULT_MODEL = "claude-sonnet-4-5-20250929";
+export const ANTHROPIC_DEFAULT_MODEL = "claude-sonnet-5-5";
 export const ANTHROPIC_HAIKU_MODEL = "claude-haiku-4-5";
+
+/**
+ * The request fields a model needs on top of model / max_tokens / messages.
+ * Spread into every messages.create call: `{ model, ...modelOptions(model), ... }`.
+ *
+ * Sonnet 5.5 thinks before it answers unless told not to. Every S.P.A.M.
+ * prompt was written for Sonnet 4.5, which never did, and a call gives up
+ * after 20 s, so thinking stays off: "between_tools" is this model's lowest
+ * setting ({type: "disabled"} is a 400 on it). Effort "low" is Anthropic's
+ * starting point for writing, classification and extraction.
+ *
+ * Any other model gets nothing: Haiku 4.5 rejects both fields, and every
+ * model but Sonnet 5.5 rejects "between_tools" (Sonnet 5 included), so this
+ * is an exact match. Setting WEB_DIVE_MODEL to another model sends it neither.
+ *
+ * The SDK pinned here (0.40) predates both fields; the API reads the request
+ * body as JSON, so they go through untyped.
+ */
+export function modelOptions(model: string): Partial<Anthropic.MessageCreateParamsNonStreaming> {
+  if (model !== "claude-sonnet-5-5") return {};
+  const fields: Record<string, unknown> = {
+    thinking: { type: "between_tools" },
+    output_config: { effort: "low" },
+  };
+  return fields as Partial<Anthropic.MessageCreateParamsNonStreaming>;
+}
+
+/**
+ * True when the model declined the request (HTTP 200, stop_reason "refusal",
+ * new with the Claude 5 models). The content is then empty or partial and
+ * must not be read as an answer. The SDK pinned here has no "refusal" in its
+ * stop_reason type, so this compares the plain string.
+ */
+export function isRefusal(stopReason: unknown): boolean {
+  return stopReason === "refusal";
+}
 // 25s per call — enough for Sonnet to respond under normal conditions.
 // Keep well under Vercel's 60s maxDuration since pitch generation makes
 // 3 sequential calls (Stage 1 Haiku → Stage 2 Haiku → Stage 3 Sonnet).
@@ -71,19 +111,21 @@ export type ClaudeUsage = {
 };
 
 /**
- * Token pricing as of 2026-04 (per 1M tokens).
+ * Token pricing per 1M tokens, checked 2026-12-17.
  * Source: anthropic.com/pricing — update when this drifts.
+ * cache_read_per_mtok when it isn't 0.1× input (Sonnet 5.5: $0.10 on $2).
  */
-const PRICING: Record<string, { input_per_mtok: number; output_per_mtok: number }> = {
-  "claude-sonnet-4-5-20250929": { input_per_mtok: 3, output_per_mtok: 15 },
+const PRICING: Record<string, { input_per_mtok: number; output_per_mtok: number; cache_read_per_mtok?: number }> = {
+  "claude-sonnet-5-5": { input_per_mtok: 2, output_per_mtok: 10, cache_read_per_mtok: 0.1 },
   "claude-haiku-4-5": { input_per_mtok: 1, output_per_mtok: 5 },
 };
 
 /**
  * USD for one call. `input_tokens` from the API EXCLUDES cached tokens, which
  * are billed separately: cache writes at 1.25× the input price (5-min TTL),
- * cache reads at 0.1×. Leaving them out made every cached call look cheaper
- * than it was, so the daily cap undercounted.
+ * cache reads at the model's read price (0.1× input unless PRICING says).
+ * Leaving them out made every cached call look cheaper than it was, so the
+ * daily cap undercounted.
  */
 export function computeCostUsd(
   model: string,
@@ -95,7 +137,7 @@ export function computeCostUsd(
   const p = PRICING[model] ?? PRICING[ANTHROPIC_DEFAULT_MODEL]!;
   const cost = (input_tokens / 1_000_000) * p.input_per_mtok +
     (cache_creation_input_tokens / 1_000_000) * p.input_per_mtok * 1.25 +
-    (cache_read_input_tokens / 1_000_000) * p.input_per_mtok * 0.1 +
+    (cache_read_input_tokens / 1_000_000) * (p.cache_read_per_mtok ?? p.input_per_mtok * 0.1) +
     (output_tokens / 1_000_000) * p.output_per_mtok;
   // 6 decimal places matches the cost_tracking column precision (numeric(10,6)).
   return Math.round(cost * 1_000_000) / 1_000_000;
@@ -107,13 +149,13 @@ export function computeCostUsd(
  * breakpoint there: the first call in a run writes the cache (1.25× input
  * price once), every subsequent call within the 5-min TTL reads it at 0.1×.
  * Only mark blocks that are byte-identical across calls, and only when the
- * cached prefix clears the model minimum (1024 tokens Sonnet, 2048 Haiku) —
- * below that the API silently ignores cache_control.
+ * cached prefix clears the model minimum (512 tokens Sonnet 5.5, 2048 Haiku
+ * 4.5) — below that the API silently ignores cache_control.
  */
 export type SystemBlock = { text: string; cache?: boolean };
 
 export type StructuredCallInput<T> = {
-  /** Optional model override; defaults to Sonnet 4.5. */
+  /** Optional model override; defaults to ANTHROPIC_DEFAULT_MODEL (Sonnet 5.5). */
   model?: string;
   /**
    * System prompt — domain-level instructions. Pass a string for a plain
@@ -138,7 +180,7 @@ export type StructuredCallInput<T> = {
 
 export type StructuredCallResult<T> =
   | { ok: true; data: T; usage: ClaudeUsage; raw: string; model: string }
-  | { ok: false; error: string; usage: ClaudeUsage | null; reason: "auth" | "rate_limit" | "timeout" | "parse" | "unknown" };
+  | { ok: false; error: string; usage: ClaudeUsage | null; reason: "auth" | "rate_limit" | "timeout" | "parse" | "refusal" | "unknown" };
 
 /**
  * One-shot call that asks Claude for JSON conforming to a Zod schema.
@@ -186,6 +228,7 @@ export async function structuredCall<T>(
   try {
     response = await client.messages.create({
       model,
+      ...modelOptions(model),
       max_tokens: input.max_tokens,
       system,
       messages: [{ role: "user", content: input.user }],
@@ -199,7 +242,12 @@ export async function structuredCall<T>(
       : "";
     // Scrub any token-shaped string from the cause before logging.
     const safeCause = cause.replace(/sk-ant-[A-Za-z0-9_-]{20,}/g, "[REDACTED]");
-    console.error(`[structuredCall] model=${model} reason=${reason} cause=${safeCause || "(none)"}`);
+    // The HTTP status and the API's error type carry no secret. Without them the
+    // log read "reason=unknown" for 17 days while every call was a 404 for a
+    // retired model (2026-11-30 to 2026-12-17).
+    const status = err instanceof Anthropic.APIError ? ` status=${err.status ?? "none"}` : "";
+    const apiType = err instanceof Anthropic.APIError ? errorType(err.error) : "";
+    console.error(`[structuredCall] model=${model} reason=${reason}${status}${apiType ? ` type=${apiType}` : ""} cause=${safeCause || "(none)"}`);
     return {
       ok: false,
       error: err instanceof Error ? err.message : String(err),
@@ -225,6 +273,12 @@ export async function structuredCall<T>(
       response.usage.cache_creation_input_tokens ?? 0,
     ),
   };
+
+  // A declined request is billed like any other (usage above) but has no answer to read.
+  if (isRefusal(response.stop_reason)) {
+    console.error(`[structuredCall] model=${model} reason=refusal`);
+    return { ok: false, error: "The model declined this request (stop_reason refusal)", usage, reason: "refusal" };
+  }
 
   let parsedJson: unknown;
   // Be lenient — trim accidental code fences if Claude slips up.
@@ -270,6 +324,14 @@ export async function structuredCall<T>(
     raw: text,
     model,
   };
+}
+
+/** The API's error type ("not_found_error", "overloaded_error"…) from an APIError body, or "". */
+function errorType(body: unknown): string {
+  if (typeof body !== "object" || body === null) return "";
+  const inner = (body as { error?: unknown }).error;
+  const type = typeof inner === "object" && inner !== null ? (inner as { type?: unknown }).type : undefined;
+  return typeof type === "string" ? type.replace(/[^a-z_]/g, "").slice(0, 40) : "";
 }
 
 function classifyErr(err: unknown): "auth" | "rate_limit" | "timeout" | "unknown" {

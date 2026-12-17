@@ -7,7 +7,7 @@
  * (Pedro, 2026-11-09). Human-in-the-loop: the draft is reviewed + approved by Pedro
  * before it sends — this never auto-sends.
  *
- * Mirrors lib/pitches/claude-composer.ts: Sonnet 4.5, Zod-validated JSON,
+ * Mirrors lib/pitches/claude-composer.ts: Sonnet (ANTHROPIC_DEFAULT_MODEL), Zod-validated JSON,
  * em-dash stripping, and a deterministic heuristic fallback so the funnel
  * still produces a draft when Claude is unavailable or capped.
  */

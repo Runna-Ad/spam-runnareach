@@ -11,7 +11,7 @@ import {
  * for the substring-matching heuristic in structured-research-action.ts.
  *
  * Strategy:
- *   - Sonnet 4.5: pain classification drives downstream pitch quality,
+ *   - Sonnet (ANTHROPIC_DEFAULT_MODEL): pain classification drives downstream pitch quality,
  *     so we pay for reasoning depth here. Haiku is too literal for
  *     "they have a checkout problem" hidden inside a paragraph about
  *     subscription churn.

@@ -5,6 +5,22 @@ Deck: `/Users/work/Downloads/SPAM_Partner_Deck.pdf`
 
 ---
 
+## Not sending: AI model retired + bounce pause (2026-12-17, branch fix/retired-sonnet-model)
+Two causes. (1) claude-sonnet-4-5-20250929 retired 2026-11-30 → every Sonnet call 404 → templates → 0 first emails since 12-02. (2) inbox_bounces breaker paused pedro@runnareach.com 2026-12-14 13:15 UTC (ottawapropertymgt.ca mailbox full; bluemoonboutique.ca Microsoft 365 tenant with no mailboxes; 168 sends / 3 bounces since 11-19). Lesson 2026-12-17.
+Pedro's calls (2026-12-17): replace with Sonnet 5.5 (not 4.6); restart the inbox right after the fix is live.
+Done when:
+- [x] D1 every Sonnet call sends claude-sonnet-5-5 + thinking between_tools + effort low (modelOptions, lib/anthropic/client.ts); grep: no old id in lib/app/scripts
+- [x] D2 refusal = failure: structuredCall reason "refusal", plus deep research, AI search, web dive, fact research (tests/anthropic-model.test.ts, tests/web-dive-dive.test.ts)
+- [x] D3 prices $2/$10/$0.10 cache read in computeCostUsd (tests/cost.test.ts fails 3/3 on old code)
+- [x] D4 tsc, lint, npm test 1902/1902, npm run build exit 0 (all after the last edit)
+- [ ] D5 live: cost_tracking rows sub_category claude-sonnet-5-5 and a first draft with decision.path claude (needs Pedro's "ship it")
+- [ ] D6 inbox resumed (sender_inbox.resumed audit row), first send, no new bounce
+Not doing here: Haiku 4.5 → Haiku 5.5; prompt rewrites; web_search tool version.
+Next Step: Pedro's "ship it" for the PR, then deploy, D5, resume inbox, D6.
+Follow-ups (Pedro decides):
+- [ ] Re-draft the 28 prospects whose only draft was an outage template (re-draft rule ignores "AI review did not run; written by a template"); 9 more already used their one re-draft
+- [ ] Health alarm when every new draft falls back to a template / an AI call returns not_found_error
+
 ## Sending paused: Safe Browsing flag on runna-check.vercel.app (2026-11-13, PR #79, branch fix/link-host-lock)
 pedro@runnareach.com paused since 2026-11-11 15:30 UTC. Google blocked all 4 first emails because the link address is flagged as phishing (its main page opened the sign-in page). Diagnosis in lessons.md 2026-11-13.
 - [x] Ship PR #79 (Pedro's "ship it" 2026-11-13): merged 16:47 UTC as 67e3844, dpl_Far14nErJZ1dptWbYa66ZwVMGBti Ready; live: runna-check `/`, `/sign-in`, `/dashboard` → 404, `/r/<code>` → 302, `/api/unsubscribe` → its page, ownership file → 200; spam-runnareach unchanged
