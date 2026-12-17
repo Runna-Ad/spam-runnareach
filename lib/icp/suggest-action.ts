@@ -16,6 +16,7 @@ import {
   claudeIsAvailable,
   computeCostUsd,
   getClient,
+  modelOptions,
   structuredCall,
 } from "@/lib/anthropic/client";
 import { recordClaudeCall } from "@/lib/anthropic/cost-tracking";
@@ -50,6 +51,7 @@ export async function suggestIcpFieldsAction(
   try {
     const response = await client.messages.create({
       model: ANTHROPIC_HAIKU_MODEL,
+      ...modelOptions(ANTHROPIC_HAIKU_MODEL),
       max_tokens: 1000,
       messages: [{ role: "user", content: buildPrompt(input) }],
     });

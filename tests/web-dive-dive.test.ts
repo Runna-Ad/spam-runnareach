@@ -87,7 +87,7 @@ async function dive(answer: unknown | (() => Promise<unknown>)) {
         return typeof answer === "function" ? (answer as () => Promise<unknown>)() : answer;
       },
       recordCost: async (c) => void costs.push(c),
-      model: "claude-sonnet-4-5-20250929",
+      model: "claude-sonnet-5-5",
     },
     { researchId: "r1" },
   );
@@ -116,7 +116,10 @@ test("ok: one kept, one dropped with its reason; cost recorded once, as web_rese
   // Plain hostnames only (the API takes paths on web_search, but a malformed entry would fail every dive; paths are keep.ts's job).
   for (const d of SEARCH_BLOCKED_DOMAINS) assert.match(d, /^[a-z0-9-]+(\.[a-z0-9-]+)+$/, d);
   assert.equal(WEB_DIVE_MAX_USES, 4);
-  assert.equal(req.model, "claude-sonnet-4-5-20250929");
+  assert.equal(req.model, "claude-sonnet-5-5");
+  // Sonnet 5.5 thinks unless told not to (lib/anthropic/client.ts modelOptions).
+  assert.deepEqual(req.thinking, { type: "between_tools" });
+  assert.deepEqual(req.output_config, { effort: "low" });
 });
 
 test("empty: the search ran and nothing was kept (no facts, or every candidate dropped); cost still recorded", async () => {
@@ -152,6 +155,12 @@ test("failed: pause_turn, an unparseable or wrong-shape answer; each paid call s
   assert.equal(p.o.status, "failed");
   assert.match(p.o.error ?? "", /pause_turn/);
   assert.equal(p.costs.length, 1);
+  // Sonnet 5.5 can decline with a normal response: even a fully parseable answer is not kept.
+  const r = await dive(response({ stop: "refusal" }));
+  assert.equal(r.o.status, "failed");
+  assert.match(r.o.error ?? "", /refusal/);
+  assert.deepEqual(r.o.facts, []);
+  assert.equal(r.costs.length, 1);
   for (const text of ["I could not find anything.", "```json\n{\"facts\": [oops\n```", "```json\n{\"facts\": \"none\"}\n```"]) {
     const u = await dive(response({ text }));
     assert.equal(u.o.status, "failed", text);

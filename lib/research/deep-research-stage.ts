@@ -26,6 +26,8 @@ import {
   getClient,
   ANTHROPIC_DEFAULT_MODEL,
   computeCostUsd,
+  isRefusal,
+  modelOptions,
 } from "@/lib/anthropic/client";
 import { isUnderDailyCap, recordClaudeCall } from "@/lib/anthropic/cost-tracking";
 import { scrapeSite } from "./scraper";
@@ -182,6 +184,7 @@ export async function deepResearchProspectWith(
     const client = getClient();
     const msg = await client.messages.create({
       model: ANTHROPIC_DEFAULT_MODEL,
+      ...modelOptions(ANTHROPIC_DEFAULT_MODEL),
       max_tokens: 1_200,
       messages: [{ role: "user", content: fullPrompt }],
     });
@@ -211,6 +214,10 @@ export async function deepResearchProspectWith(
         cost_usd: costUsd,
       },
     });
+    // Paid (recorded above) but declined: no answer to save as research.
+    if (isRefusal(msg.stop_reason)) {
+      return { ok: false, error: "Claude declined this research request (stop_reason refusal)" };
+    }
   } catch (err) {
     return {
       ok: false,

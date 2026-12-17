@@ -127,8 +127,8 @@ test("composePitchWithClaude: returns parsed pitch on valid response", async () 
       assert.match(r.result.composed.body, /^Hi Sarah,/);
       assert.equal(r.result.usage.input_tokens, 800);
       assert.equal(r.result.usage.output_tokens, 220);
-      // Sonnet 4.5 pricing: 800/1M * $3 + 220/1M * $15 = 0.0024 + 0.0033 = 0.0057
-      assert.ok(Math.abs(r.result.usage.cost_usd - 0.0057) < 0.0001);
+      // Sonnet 5.5 pricing: 800/1M * $2 + 220/1M * $10 = 0.0016 + 0.0022 = 0.0038
+      assert.ok(Math.abs(r.result.usage.cost_usd - 0.0038) < 0.0001);
     }
   } finally {
     teardown();

@@ -117,8 +117,8 @@ test("runResearchWithClaude: returns parsed pains + email on valid response", as
       assert.equal(r.result.pain_points.length, 1);
       assert.equal(r.result.pain_points[0]!.pain_id, PAIN_MOBILE);
       assert.equal(r.result.decision_maker_email, "sarah@quebecpetfood.example.com");
-      // Sonnet 4.5 pricing: 1200/1M * $3 + 180/1M * $15 = 0.0036 + 0.0027 = 0.0063
-      assert.ok(Math.abs(r.result.usage.cost_usd - 0.0063) < 0.0001);
+      // Sonnet 5.5 pricing: 1200/1M * $2 + 180/1M * $10 = 0.0024 + 0.0018 = 0.0042
+      assert.ok(Math.abs(r.result.usage.cost_usd - 0.0042) < 0.0001);
     }
   } finally {
     teardown();
@@ -138,7 +138,7 @@ test("runResearchWithClaude: sends Sonnet model + taxonomy in cached system prom
     await runResearchWithClaude(inputs());
     assert.equal(calls.length, 1);
     const call = calls[0]!;
-    assert.equal(call.model, "claude-sonnet-4-5-20250929"); // pain class drives pitch — pay for Sonnet
+    assert.equal(call.model, "claude-sonnet-5-5"); // pain class drives pitch — pay for Sonnet
     const sys = systemText(call.system);
     // System prompt explains the dual job + UUID-from-taxonomy rule
     assert.match(sys, /pain_taxonomy|canonical pain/i);

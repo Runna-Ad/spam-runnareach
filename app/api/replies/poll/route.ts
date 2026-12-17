@@ -40,6 +40,7 @@ import { getAccessToken } from "@/lib/gmail/client";
 import { sendNotification } from "@/lib/notify/send";
 import { fetchThreadReplies, listRecentInboundThreadIds, type InboundReply } from "@/lib/gmail/read";
 import {
+  ANTHROPIC_DEFAULT_MODEL,
   ANTHROPIC_HAIKU_MODEL,
   claudeIsAvailable,
 } from "@/lib/anthropic/client";
@@ -719,7 +720,7 @@ async function draftResponse(
     if (result.usage) {
       await recordClaudeCall({
         tenantId: thread.tenant_id,
-        model: result.usage ? "claude-sonnet-4-5-20250929" : "unknown",
+        model: ANTHROPIC_DEFAULT_MODEL,
         entity_type: "reply_draft",
         entity_id: null,
         usage: result.usage,

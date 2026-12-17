@@ -23,7 +23,7 @@
 
 import type Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
-import { ANTHROPIC_DEFAULT_MODEL, computeCostUsd, getClient, repairJsonStrings, type ClaudeUsage } from "../anthropic/client.ts";
+import { ANTHROPIC_DEFAULT_MODEL, computeCostUsd, getClient, modelOptions, repairJsonStrings, type ClaudeUsage } from "../anthropic/client.ts";
 import type { CostRecordInput } from "../anthropic/cost-tracking.ts";
 import type { Database } from "../supabase/types.ts";
 import { findUnsourcedNumbers, normalizeNumbers } from "../pitches/content-rules.ts";
@@ -571,6 +571,7 @@ export async function researchFact(fact: WantedFact, deps: FactDeps): Promise<Fa
   try {
     raw = await deps.create({
       model: deps.model,
+      ...modelOptions(deps.model),
       max_tokens: MAX_TOKENS,
       system: RESEARCH_SYSTEM,
       messages: [{ role: "user", content: researchUserPrompt(fact) }],
@@ -613,6 +614,10 @@ export async function researchFact(fact: WantedFact, deps: FactDeps): Promise<Fa
   }
   if (stop === "pause_turn") {
     return { ...base, kind: "unfinished", note: "Research turn paused before it finished (pause_turn); will retry next run." };
+  }
+  // A declined turn's partial text is not a sourced figure.
+  if (stop === "refusal") {
+    return { ...base, kind: "unfinished", note: "The model declined this research turn (refusal); will retry next run." };
   }
 
   const parsed = parseAnswer(evidence.finalText);

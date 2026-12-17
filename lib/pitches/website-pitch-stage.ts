@@ -24,6 +24,7 @@ import {
   getClient,
   ANTHROPIC_HAIKU_MODEL,
   computeCostUsd,
+  modelOptions,
   type ClaudeUsage,
 } from "@/lib/anthropic/client";
 import { isUnderDailyCap, recordClaudeCall } from "@/lib/anthropic/cost-tracking";
@@ -283,6 +284,7 @@ async function callClaudeForWebsitePitch(opts: {
     const client = getClient();
     const msg = await client.messages.create({
       model: ANTHROPIC_HAIKU_MODEL,
+      ...modelOptions(ANTHROPIC_HAIKU_MODEL),
       max_tokens: 800,
       messages: [{ role: "user", content: prompt }],
     });

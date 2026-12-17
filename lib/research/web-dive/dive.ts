@@ -14,7 +14,7 @@
  */
 
 import { z } from "zod";
-import { repairJsonStrings } from "../../anthropic/client.ts";
+import { modelOptions, repairJsonStrings } from "../../anthropic/client.ts";
 import {
   isSearchDisabled,
   readEvidence,
@@ -191,6 +191,7 @@ export async function runDive(
   try {
     raw = await deps.create({
       model: deps.model,
+      ...modelOptions(deps.model),
       max_tokens: MAX_TOKENS,
       system: WEB_DIVE_SYSTEM,
       messages: [{ role: "user", content: webDiveUserPrompt(prospect) }],
@@ -229,6 +230,8 @@ export async function runDive(
   const disabled = evidence.searchErrors.find(isSearchDisabled);
   if (disabled) return { ...base, searchDisabled: true, error: `web search not enabled: ${disabled}` };
   if (stop === "pause_turn") return { ...base, error: "pause_turn: the turn paused before it finished" };
+  // A declined turn's partial text is not evidence about the business.
+  if (stop === "refusal") return { ...base, error: "refusal: the model declined this search" };
   if (base.searches === 0 && evidence.results.length === 0) {
     return { ...base, error: evidence.searchErrors.length ? `search errors: ${evidence.searchErrors.join(", ")}` : "no search ran" };
   }

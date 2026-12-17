@@ -30,6 +30,8 @@ import {
   claudeIsAvailable,
   ANTHROPIC_DEFAULT_MODEL,
   computeCostUsd,
+  isRefusal,
+  modelOptions,
 } from "@/lib/anthropic/client";
 import { recordClaudeCall } from "@/lib/anthropic/cost-tracking";
 import { normalizeDomain } from "../fuzzy-dedupe";
@@ -159,8 +161,11 @@ export async function searchWithClaude(
 
   try {
     for (let turn = 0; turn < MAX_TURNS; turn++) {
+      // The whole response.content goes back each turn (below), thinking blocks
+      // included: Sonnet 5.5 writes its notes between tool calls in them.
       const response = await client.messages.create({
         model: ANTHROPIC_DEFAULT_MODEL,
+        ...modelOptions(ANTHROPIC_DEFAULT_MODEL),
         max_tokens: 2048,
         system,
         tools: [BRAVE_TOOL],
@@ -193,6 +198,11 @@ export async function searchWithClaude(
         },
         metadata: { kind: "ai_search", turn },
       });
+
+      // Paid (recorded above) but declined: its text is not a list of businesses.
+      if (isRefusal(response.stop_reason)) {
+        return { ok: false, error: "Claude declined this search. Try rewording the brief." };
+      }
 
       // Collect any tool_use blocks this turn.
       const toolUses = response.content.filter(
