@@ -5,6 +5,14 @@ Deck: `/Users/work/Downloads/SPAM_Partner_Deck.pdf`
 
 ---
 
+## STOPPED by Pedro (2026-12-21 17:07:15 UTC, 11:07 Calgary)
+"stop spam for the time being". Inbox pedro@runnareach.com paused (reason names Pedro) and autopilot switched off (autonomy_state.enabled=false); audit rows sender_inbox.paused + autopilot.switched_off. Checked 17:17:30 UTC: 0 sends, 0 pitches, 0 AI calls since. Reply check still runs. No alarm email while stopped.
+To restart (only on Pedro's word):
+- [ ] Settings → Sending → Resume (or audit row sender_inbox.resumed first, then paused=false)
+- [ ] autonomy_state.enabled=true
+- [ ] Review the 10 drafts the kill switch pulled back from approved
+- [ ] Decide first: PR #87, PR #89, and which of the reply audit's five fixes (tasks/audit-2026-12-17-replies.md)
+
 ## Not sending: AI model retired + bounce pause (2026-12-17, branch fix/retired-sonnet-model)
 Two causes. (1) claude-sonnet-4-5-20250929 retired 2026-11-30 → every Sonnet call 404 → templates → 0 first emails since 12-02. (2) inbox_bounces breaker paused pedro@runnareach.com 2026-12-14 13:15 UTC (ottawapropertymgt.ca mailbox full; bluemoonboutique.ca Microsoft 365 tenant with no mailboxes; 168 sends / 3 bounces since 11-19). Lesson 2026-12-17.
 Pedro's calls (2026-12-17): replace with Sonnet 5.5 (not 4.6); restart the inbox right after the fix is live.
