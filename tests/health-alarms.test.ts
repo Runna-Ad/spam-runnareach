@@ -52,6 +52,7 @@ function snap(now: Date = NOW, over: Partial<HealthSnapshot> = {}): HealthSnapsh
     tickErrors: [],
     learning: { dueRootSends: [], writerArms: [{ trials: 0, updatedAt: ago(0.2, now) }, { trials: 0, updatedAt: ago(0.2, now) }] },
     heartbeats: [],
+    aiWriter: { drafts: [{ at: ago(1, now), path: "claude", fallbackReason: null, criticRan: true }], researchFailures: [] },
     ...over,
   };
 }
