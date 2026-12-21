@@ -11,7 +11,7 @@ To restart (only on Pedro's word):
 - [ ] Settings → Sending → Resume (or audit row sender_inbox.resumed first, then paused=false)
 - [ ] autonomy_state.enabled=true
 - [ ] Review the 10 drafts the kill switch pulled back from approved
-- [ ] Decide first: PR #87, PR #89, and which of the reply audit's five fixes (tasks/audit-2026-12-17-replies.md)
+- [ ] Decide first: PR #89, and which of the reply audit's five fixes (tasks/audit-2026-12-17-replies.md). PR #87 shipped 12-21 (below)
 
 ## Not sending: AI model retired + bounce pause (2026-12-17, branch fix/retired-sonnet-model)
 Two causes. (1) claude-sonnet-4-5-20250929 retired 2026-11-30 → every Sonnet call 404 → templates → 0 first emails since 12-02. (2) inbox_bounces breaker paused pedro@runnareach.com 2026-12-14 13:15 UTC (ottawapropertymgt.ca mailbox full; bluemoonboutique.ca Microsoft 365 tenant with no mailboxes; 168 sends / 3 bounces since 11-19). Lesson 2026-12-17.
@@ -25,12 +25,14 @@ Done when:
 - [x] D5b a new first draft with decision.path claude: 2 re-drafts 17:15:18 and 17:15:29 UTC (Sonnet 5.5 compose, Haiku critic pass 0.92 / 0.80, gate pass)
 - [x] D6 inbox resumed 15:57:19 UTC (sender_inbox.resumed audit row under Pedro's id, cap 10); sends 16:00:41 (EN) and 16:07:07 (ES), 16:05 reply poll ok, 0 bounces
 Not doing here: Haiku 4.5 → Haiku 5.5; prompt rewrites; web_search tool version.
-Next Step: Pedro's "ship it" for PR #89 (alarm; safe now that AI-written reviewed drafts exist) and PR #87 (discovery); check each diff before merging.
+Next Step: S.P.A.M. is stopped (12-21). Pedro decides PR #89 (alarm) and the reply audit fixes before any restart; PR #87 shipped 12-21.
 Follow-ups (Pedro decides):
 - [x] Re-draft the 37 outage-template prospects (28 with one draft + 9 whose one re-draft the outage ate): Pedro "Yes, rescue them", then "ship it"; PR #88 merged 17:12:38 UTC as f74ccf4, dpl_5ib6Dq9nniuZNss25DGkszjXZ5Dt READY; first tick 17:15: 2 re-drafts, both AI-written and reviewed, tick no error. The rest go at up to 10/day.
 - [ ] Deferred from PR #88's review: the 500-row re-draft scan now starts at 1 day old and could fill with young writing rejections (76 rejected first drafts in 30 days today, far below 500)
 - [ ] Health alarm when every new draft falls back to a template / an AI call returns not_found_error: PR #89 (branch claude/youthful-feynman-e43c91), CI green, not deployed. Ship only after an AI-written reviewed first draft exists (true since 17:15 UTC 12-17), or it fires once for the old outage
-- [ ] Discovery sources (pre-existing since early Nov): brave/yellowpages runs abort on "duplicate key prospects_tenant_id_domain_key", Google Places "HTTP 400 Invalid circle" on most runs, DENUE blocked by a Radware captcha on every run (no Mexico discovery): PR #87 fixes the first two (not deployed); DENUE is Pedro's decision
+- [x] Discovery sources: brave/yellowpages/CA Places runs aborted on "duplicate key prospects_tenant_id_domain_key" (the dedupe read stopped at 1000 rows), MX Places on "HTTP 400 Invalid circle" (radius over 50 km). PR #87 shipped on Pedro's "ship it" 2026-12-21: squash-merged 17:28:56 UTC as eb10e5d, dpl_EYQVDUsz2ngMzdED4wMCw8r3P4ze READY, no migration. Checked before merging: prospects_tenant_id_domain_key is a full UNIQUE (tenant_id, domain) constraint (so ON CONFLICT DO NOTHING matches it); only trigger is BEFORE UPDATE; typecheck + npm test 1913/1913 on the PR merged with f74ccf4. After (17:36 UTC): 0 runtime errors since 17:29; heartbeats ok on the new build (autopilot-tick 17:30, send-queue 17:30, web-dive 17:33, replies-poll 17:35); still stopped, 0 sends / pitches / AI calls / discovery runs since 17:07.
+- [ ] Prove PR #87 live: no discovery run happens while the autopilot is off. On the first run after restart (or one started by hand in /discover), check discovery_runs: status complete, no "duplicate key" / "Invalid circle" error. A week after: the new-per-run query in PR #87's description.
+- [ ] DENUE (Mexico government directory): needs a new free INEGI token + the one-line User-Agent change; Pedro decides whether to keep it
 - [ ] Reply audit 2026-12-17 (`tasks/audit-2026-12-17-replies.md`): 5 human replies in 911 emails, 0 interested, free check 0 uses since June; five free fixes ranked (1 seed test, 2 strip marketing/phishing signals, 3 ask for a reply in under 80 words, 4 write to owners in 2-3 industries, 5 Pedro's 2-minute Gmail search in pedro@runnareach.com). Pedro picks
 ## Review (2026-12-17)
 Shipped PR #85 as c7d902f. Checks: tsc, lint, 1902/1902 tests, build, CI 3/3; reviewer agent: 0 critical/serious, 4 refusal improvements applied, prefix-match suggestion rejected (Sonnet 5 rejects between_tools). Tech debt: @anthropic-ai/sdk 0.40.1 has no types for thinking between_tools / output_config (one documented cast in modelOptions).
